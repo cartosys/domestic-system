@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,6 +77,14 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// coordinate bytes — which the huh textinput then faithfully types into the
 	// field. Dropping everything at this level is the only reliable fix.
 	if _, ok := msg.(tea.MouseMsg); ok && m.textInputActive() {
+		return m, nil
+	}
+
+	// The tea.KeyMsg half of the above: drop raw SGR mouse bytes that arrived
+	// as keystrokes, regardless of which input has focus, so every current and
+	// future text field (huh Input/Text, bubbles textinput) is covered without
+	// having to register itself anywhere.
+	if km, ok := msg.(tea.KeyMsg); ok && isStrayMouseSeqKey(km) {
 		return m, nil
 	}
 
@@ -756,4 +765,15 @@ func appendNumericInput(value string, editing bool, char string) (string, bool, 
 		return value, editing, false
 	}
 	return value + char, true, true
+}
+
+// strayMouseSeqRe matches SGR mouse reports ("\x1b[<35;238;1M") — whole,
+// repeated, or missing their leading ESC/"["/"<" — and a "[<"-prefixed
+// fragment cut off before its terminator.
+var strayMouseSeqRe = regexp.MustCompile(`^(?:(?:\x1b?\[?<?\d+;\d+;\d+[Mm])+|\[<[\d;]*)$`)
+
+// isStrayMouseSeqKey reports whether km is a mouse report that Bubble Tea
+// failed to parse and delivered as typed runes instead of a tea.MouseMsg.
+func isStrayMouseSeqKey(km tea.KeyMsg) bool {
+	return km.Type == tea.KeyRunes && !km.Paste && strayMouseSeqRe.MatchString(string(km.Runes))
 }

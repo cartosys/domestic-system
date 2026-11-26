@@ -80,6 +80,12 @@ Pages are `config.Page` constants: `PageWallets`, `PageDetails`, `PageSettings`,
 `huh.Form` fields bind to **package-level vars** in `update.go` (e.g. `tempRPCFormName`, `tempSendToAddr`).
 This is intentional — it avoids pointer-to-copy bugs with the model struct. Do not change this pattern.
 
+### Text Inputs & Mouse
+Any new text field (huh Input/Text, bubbles textinput) must be added to `textInputActive()` in
+`model_helpers.go` — that switches the terminal out of all-motion mouse mode and drops `tea.MouseMsg`
+while it's focused. Stray SGR mouse bytes delivered as `tea.KeyMsg` are dropped globally by
+`isStrayMouseSeqKey` in `update.go`; don't route keys to an input ahead of that guard.
+
 ### Styles
 All colors and shared styles live in `styles/styles.go`. Do not define inline `lipgloss.Color` values elsewhere.
 The palette is retro-future dark: near-black bg, purple borders, green/blue accents.
