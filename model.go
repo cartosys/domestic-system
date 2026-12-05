@@ -351,6 +351,7 @@ type model struct {
 	webcamLogVP     viewport.Model
 	webcamLogScroll scrollbar.State
 	urReassembler   *rpc.URReassembler // in-progress multi-part UR scan, if any
+	scanTxPasteFocused bool // keyboard focus on the "Paste a signed transaction" button
 
 	// Paste-signed-transaction dialog state (used by dialogPasteSignedTx)
 	pasteTxForm          *huh.Form

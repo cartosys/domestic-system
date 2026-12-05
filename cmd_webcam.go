@@ -97,5 +97,5 @@ func cmdEnableMouseCellMotion() tea.Cmd {
 	if !enableHoverAllMotion {
 		return nil
 	}
-	return tea.EnableMouseCellMotion
+	return tea.Sequence(tea.DisableMouse, tea.EnableMouseCellMotion)
 }

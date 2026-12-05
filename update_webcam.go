@@ -58,6 +58,7 @@ func (m *model) openScanTxDialog() (tea.Model, tea.Cmd) {
 	m.webcamLogVP = viewport.New(0, logH)
 	m.webcamLogVP.SetContent(scanLogContent(m.webcamScanLog))
 	m.webcamLogScroll = scrollbar.State{}
+	m.scanTxPasteFocused = true
 	return m, tea.Cmd(openWebcamCmd)
 }
 
@@ -150,6 +151,12 @@ func (m *model) handleScanTxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.closeScanTxDialog()
 	case "p", "P":
 		return m.openPasteSignedTxDialog()
+	case "tab", "shift+tab":
+		m.scanTxPasteFocused = !m.scanTxPasteFocused
+	case "enter", " ":
+		if m.scanTxPasteFocused {
+			return m.openPasteSignedTxDialog()
+		}
 	case "up", "k":
 		m.webcamLogVP.LineUp(1)
 	case "down", "j":
@@ -312,7 +319,7 @@ func (m *model) renderScanTxPanel() string {
 	// "Paste a signed transaction" button — alternate input path to scanning,
 	// always available; auto-triggered instead when the camera errors out.
 	pasteBtnStyle := styles.ButtonNormal
-	if m.hoveredRegionID == "scanTx.pasteButton" {
+	if m.hoveredRegionID == "scanTx.pasteButton" || m.scanTxPasteFocused {
 		pasteBtnStyle = styles.ButtonActive
 	}
 	pasteBtn := pasteBtnStyle.Render("Paste a signed transaction")
@@ -340,7 +347,7 @@ func (m *model) renderScanTxPanel() string {
 	m.registerRegion("scanTx.pasteButton", uiRegionButton, pasteTxBtnX1, pasteTxBtnY, pasteTxBtnX2, pasteTxBtnY+1,
 		func(m *model) (tea.Model, tea.Cmd) { return m.openPasteSignedTxDialog() })
 
-	hint := muteStyle.Render("↑/↓ scroll log   p paste signed tx   ESC to close")
+	hint := muteStyle.Render("↑/↓ scroll log   tab/enter or p paste signed tx   ESC to close")
 
 	body := lipgloss.JoinVertical(lipgloss.Left,
 		title,
