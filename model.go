@@ -53,6 +53,7 @@ const (
 	dialogPoolInfo                 // Uniswap pool info popup
 	dialogAccountList              // account selector popup
 	dialogTerraClaim               // Terra Nullius claim form
+	dialogPoolPartyAmount          // Pool Party deposit/withdraw amount form
 	dialogScanTx                   // webcam scan for signed transaction
 	dialogPasteSignedTx            // paste + broadcast a signed transaction
 	dialogEditWallet               // edit address + nickname for an existing wallet
@@ -273,6 +274,17 @@ type model struct {
 	terraNullFormFocused   int    // 0=message input, 1=submit button
 	terraNullMsgError      string
 
+	// Pool Party dapp state
+	poolPartyState        helpers.PoolPartyState
+	poolPartyOwner        string // address the loaded state belongs to
+	poolPartyLoading      bool
+	poolPartyErr          string
+	poolPartyFocused      int    // 0=Deposit, 1=Withdraw
+	poolPartyWithdraw     bool   // popup mode: false=deposit, true=withdraw
+	poolPartyAmountInput  textinput.Model
+	poolPartyFormFocused  int    // 0=amount input, 1=Max (withdraw only), 2=submit
+	poolPartyAmountErr    string
+
 	// McClellan Oscillator page state
 	oscillatorBackfillActive bool
 	oscillatorLines          <-chan string
@@ -476,6 +488,14 @@ func newModel() model {
 	}
 
 	// Terra Nullius message input (for claim popup)
+	poolPartyInput := textinput.New()
+	poolPartyInput.Placeholder = "0.0"
+	poolPartyInput.Prompt = ""
+	poolPartyInput.TextStyle = lipgloss.NewStyle().Foreground(styles.CText)
+	poolPartyInput.Cursor.Style = lipgloss.NewStyle().Foreground(styles.CAccent2)
+	poolPartyInput.CharLimit = 40
+	poolPartyInput.Width = 36
+
 	terraNullInput := textinput.New()
 	terraNullInput.Placeholder = "Enter your message…"
 	terraNullInput.Prompt = ""
@@ -554,6 +574,7 @@ func newModel() model {
 		terraNullFocusedField: 1,
 		terraNullClaimInput:   "0",
 		terraNullMsgInput:     terraNullInput,
+		poolPartyAmountInput:  poolPartyInput,
 		eventStore:            eventStore,
 		eventStoreErr:         eventStoreErrMsg,
 	}

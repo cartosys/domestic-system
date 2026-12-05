@@ -109,6 +109,9 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.activePage == config.PageTerraNullius && m.activeDialog == dialogTerraClaim {
 		return m.handleTerraClaimPopupMsg(msg)
 	}
+	if m.activePage == config.PagePoolParty && m.activeDialog == dialogPoolPartyAmount {
+		return m.handlePoolPartyPopupMsg(msg)
+	}
 	if m.activePage == config.PageSettings && (m.settingsMode == "add" || m.settingsMode == "edit") && m.form != nil {
 		return m.handleSettingsFormMsg(msg)
 	}
@@ -133,6 +136,8 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleQRAnimTick()
 	case terraNullClaimsCountMsg:
 		return m.handleTerraClaimsCount(msg)
+	case poolPartyStateMsg:
+		return m.handlePoolPartyState(msg)
 	case terraNullClaimQueryMsg:
 		return m.handleTerraClaimQuery(msg)
 	case poolEventLineMsg:
@@ -302,6 +307,9 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Refresh watched-token balances — this is the shared dismiss path
 			// for swaps, ETH sends, and Terra claims, any of which can have
 			// just changed the active wallet's on-chain balances.
+			if m.activePage == config.PagePoolParty {
+				return m, tea.Batch(m.loadSelectedWalletDetailsFresh(), m.reloadPoolParty())
+			}
 			return m, m.loadSelectedWalletDetailsFresh()
 		}
 		return m, vpCmd
@@ -409,6 +417,8 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleWatchedTokensKey(msg)
 	case config.PageOscillator:
 		return m.handleOscillatorKey(msg)
+	case config.PagePoolParty:
+		return m.handlePoolPartyKey(msg)
 	}
 	return m, nil
 }

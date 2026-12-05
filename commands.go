@@ -757,6 +757,76 @@ func fetchTerraNumberOfClaims(client *rpc.Client) tea.Cmd {
 	}
 }
 
+// -------------------- POOL PARTY --------------------
+
+// poolPartySlippageBps is the 0.5% tolerance applied to minShares/minAssets.
+const poolPartySlippageBps = 50
+
+func poolPartyMinOut(v *big.Int) *big.Int {
+	out := new(big.Int).Mul(v, big.NewInt(10000-poolPartySlippageBps))
+	return out.Quo(out, big.NewInt(10000))
+}
+
+func loadPoolPartyState(client *rpc.Client, owner string) tea.Cmd {
+	return func() tea.Msg {
+		if client == nil || client.Client == nil {
+			return poolPartyStateMsg{owner: owner, err: fmt.Errorf("no RPC client")}
+		}
+		st, err := helpers.LoadPoolPartyState(client.Client, common.HexToAddress(owner))
+		return poolPartyStateMsg{owner: owner, state: st, err: err}
+	}
+}
+
+// packagePoolPartyDepositTx packages depositETH(from, minShares) with value=amountWei.
+func packagePoolPartyDepositTx(client *rpc.Client, fromAddr string, amountWei *big.Int, rpcURL string) tea.Cmd {
+	return func() tea.Msg {
+		if client == nil || client.Client == nil {
+			return packageTransactionMsg{err: fmt.Errorf("no RPC client")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		shares, err := helpers.PoolPartyPreviewDeposit(ctx, client.Client, amountWei)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		minShares := poolPartyMinOut(shares)
+		from := common.HexToAddress(fromAddr)
+		calldata := helpers.BuildPoolPartyDepositETHCalldata(from, minShares)
+		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, common.HexToAddress(helpers.PoolPartyAddress), amountWei, 0, calldata, rpcURL)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		summary := fmt.Sprintf("Pool Party deposit: %s ETH → ~%s AP (min %s)\nVault: %s",
+			formatWeiExact(amountWei), formatWeiExact(shares), formatWeiExact(minShares), helpers.PoolPartyAddress)
+		return packageTransactionMsg{txDisplay: summary, txJSON: txJSON, qrData: urStr, format: "EIP-4527"}
+	}
+}
+
+// packagePoolPartyRedeemTx packages redeemETH(shares, from, minAssets).
+func packagePoolPartyRedeemTx(client *rpc.Client, fromAddr string, shares *big.Int, rpcURL string) tea.Cmd {
+	return func() tea.Msg {
+		if client == nil || client.Client == nil {
+			return packageTransactionMsg{err: fmt.Errorf("no RPC client")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		assets, err := helpers.PoolPartyPreviewRedeem(ctx, client.Client, shares)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		minAssets := poolPartyMinOut(assets)
+		from := common.HexToAddress(fromAddr)
+		calldata := helpers.BuildPoolPartyRedeemETHCalldata(shares, from, minAssets)
+		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, common.HexToAddress(helpers.PoolPartyAddress), big.NewInt(0), 0, calldata, rpcURL)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		summary := fmt.Sprintf("Pool Party withdraw: %s AP → ~%s ETH (min %s)\nVault: %s",
+			formatWeiExact(shares), formatWeiExact(assets), formatWeiExact(minAssets), helpers.PoolPartyAddress)
+		return packageTransactionMsg{txDisplay: summary, txJSON: txJSON, qrData: urStr, format: "EIP-4527"}
+	}
+}
+
 func fetchTerraClaim(client *rpc.Client, index *big.Int) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil || client.Client == nil {

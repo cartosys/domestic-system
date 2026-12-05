@@ -16,6 +16,7 @@ import (
 	"charm-wallet-tui/views/oscillator"
 	"charm-wallet-tui/views/scrollbar"
 	"charm-wallet-tui/views/settings"
+	"charm-wallet-tui/views/poolparty"
 	"charm-wallet-tui/views/terra"
 	"charm-wallet-tui/views/uniswap"
 	"charm-wallet-tui/views/wallets"
@@ -515,6 +516,21 @@ func (m *model) renderActiveOverlay() string {
 				return m, nil
 			})
 		return popup
+	case dialogPoolPartyAmount:
+		popup, geo := poolparty.RenderPopup(m.w, m.h, m.poolPartyWithdraw, m.poolPartyAmountInput.View(),
+			poolparty.FormatAmount(m.poolPartyAvailable()), m.poolPartyAmountErr, m.poolPartyFormFocused, m.hoveredRegionID)
+		m.registerRegion("poolPartyPopup.input", uiRegionInput, geo.InputX1, geo.InputY, geo.InputX2, geo.InputY+1,
+			func(m *model) (tea.Model, tea.Cmd) {
+				m.poolPartyFormFocused = 0
+				return m, m.poolPartyAmountInput.Focus()
+			})
+		if m.poolPartyWithdraw {
+			m.registerRegion("poolPartyPopup.max", uiRegionButton, geo.MaxX1, geo.MaxY, geo.MaxX2, geo.MaxY+1,
+				func(m *model) (tea.Model, tea.Cmd) { return m.poolPartySetMax() })
+		}
+		m.registerRegion("poolPartyPopup.submit", uiRegionButton, geo.SubmitX1, geo.SubmitY, geo.SubmitX2, geo.SubmitY+1,
+			func(m *model) (tea.Model, tea.Cmd) { return m.submitPoolParty() })
+		return popup
 	case dialogEditWallet:
 		return m.renderEditWalletDialog()
 	case dialogAddWallet:
@@ -898,8 +914,50 @@ func (m *model) renderPage(headerPanel string) (pageContent, nav string) {
 
 	case config.PageOscillator:
 		return m.renderOscillatorPage(headerPanel)
+
+	case config.PagePoolParty:
+		return m.renderPoolPartyPage(headerPanel)
 	}
 	return "", ""
+}
+
+func (m *model) renderPoolPartyPage(headerPanel string) (pageContent, nav string) {
+	var desc string
+	for _, d := range m.dapps {
+		if d.Name == "Pool Party" {
+			desc = d.Description
+			break
+		}
+	}
+	c, geo := poolparty.Render(m.w-2, poolparty.PageState{
+		Description: desc,
+		Owner:       m.poolPartyOwner,
+		Loading:     m.poolPartyLoading,
+		Err:         m.poolPartyErr,
+		Loaded:      m.poolPartyState.Deployed,
+		State:       m.poolPartyState,
+		Focused:     m.poolPartyFocused,
+		HoveredID:   m.hoveredRegionID,
+	})
+
+	contentLeft := 3
+	contentTop := lipgloss.Height(headerPanel) + 2
+	m.registerRegion("poolParty.deposit", uiRegionButton,
+		contentLeft+geo.DepositX1, contentTop+geo.ButtonsY,
+		contentLeft+geo.DepositX2, contentTop+geo.ButtonsY+1,
+		func(m *model) (tea.Model, tea.Cmd) {
+			m.poolPartyFocused = 0
+			return m.openPoolPartyPopup(false)
+		})
+	m.registerRegion("poolParty.withdraw", uiRegionButton,
+		contentLeft+geo.WithdrawX1, contentTop+geo.ButtonsY,
+		contentLeft+geo.WithdrawX2, contentTop+geo.ButtonsY+1,
+		func(m *model) (tea.Model, tea.Cmd) {
+			m.poolPartyFocused = 1
+			return m.openPoolPartyPopup(true)
+		})
+
+	return styles.PanelStyle.Width(m.contentW).Render(c), poolparty.Nav(m.w - 2)
 }
 
 func (m *model) renderOscillatorPage(headerPanel string) (pageContent, nav string) {

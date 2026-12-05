@@ -65,6 +65,7 @@ const (
 	PageTerraNullius
 	PageWatchedTokens
 	PageOscillator
+	PagePoolParty
 )
 
 // ClickableArea represents a clickable region on screen for addresses
@@ -157,6 +158,14 @@ func DefaultDapps() []DApp {
 			Network: "Mainnet",
 			Description: "A market-breadth indicator (EMA19 − EMA39 of net advancing-vs-declining tokens) computed over your mainnet watched-token basket, using real Uniswap V2/V3/V4 swap history rather than a single reference price.\n\n" +
 				"Opening this page runs a one-time historical backscan (90 days of blocks) to seed the basket's daily closing prices — this can take a while on first visit. The oscillator needs at least 39 days of data before its reading is meaningful.",
+		},
+		{
+			Name:    "Pool Party",
+			Address: "0xb1e483466F1c5974664d974D7381b99Ace18f4Ac",
+			Icon:    "🌊",
+			Network: "Devnet (localhost:8546)",
+			Description: "Pool Party is an ERC-4626 vault for WETH. Deposit ETH and receive AP shares; redeem AP at any time for your share of the vault's assets.\n\n" +
+				"Deployed only on the local anvil mainnet fork at http://localhost:8546 — make that the active RPC to use it.",
 		},
 	}
 }

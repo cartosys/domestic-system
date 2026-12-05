@@ -8,6 +8,7 @@ import (
 	"github.com/atotto/clipboard"
 
 	"charm-wallet-tui/helpers"
+	"charm-wallet-tui/config"
 	"charm-wallet-tui/rpc"
 	"charm-wallet-tui/styles"
 
@@ -167,6 +168,9 @@ func (m *model) closePasteSignedTxDialog() (tea.Model, tea.Cmd) {
 	m.pasteTxPollErr = ""
 	m.pasteTxOnChainInfo = nil
 	tempPasteSignedTxHex = ""
+	if m.activePage == config.PagePoolParty {
+		return m, m.reloadPoolParty()
+	}
 	return m, nil
 }
 

@@ -18,6 +18,8 @@ func (m *model) handleDappsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.navigateTo(config.PageTerraNullius)
 			case "McClellan Oscillator":
 				return m, m.navigateTo(config.PageOscillator)
+			case "Pool Party":
+				return m, m.navigateTo(config.PagePoolParty)
 			}
 		}
 		return m, m.navigateTo(config.PageUniswap)

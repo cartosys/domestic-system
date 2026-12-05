@@ -106,6 +106,13 @@ type sendMaxQuote struct {
 }
 
 // terraNullClaimsCountMsg contains the result of a number_of_claims() call
+// poolPartyStateMsg carries the Pool Party vault state for the loaded owner.
+type poolPartyStateMsg struct {
+	owner string
+	state helpers.PoolPartyState
+	err   error
+}
+
 type terraNullClaimsCountMsg struct {
 	count *big.Int
 	err   error

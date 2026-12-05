@@ -138,6 +138,7 @@ func (m model) textInputActive() bool {
 		((m.tokenFormMode == "add" || m.tokenFormMode == "edit") && m.tokenForm != nil) ||
 		(m.activeDialog == dialogPasteSignedTx && m.pasteTxPhase == pasteTxPhaseForm && m.pasteTxForm != nil) ||
 		m.activeDialog == dialogTerraClaim ||
+		m.activeDialog == dialogPoolPartyAmount ||
 		(m.activePage == config.PageUniswap && m.uniswapShowingPoolList && m.poolListSearch.Focused())
 }
 
@@ -214,6 +215,12 @@ func (m *model) navigateTo(page config.Page) tea.Cmd {
 		m.activeDialog = dialogNone
 		m.logInfo("Terra Nullius: loading number of claims…")
 		return fetchTerraNumberOfClaims(m.ethClient)
+
+	case config.PagePoolParty:
+		m.poolPartyFocused = 0
+		m.poolPartyState = helpers.PoolPartyState{}
+		m.activeDialog = dialogNone
+		return m.reloadPoolParty()
 	}
 	return nil
 }
