@@ -16,7 +16,7 @@ import (
 )
 
 // buildTokenWatchlist returns the starter token watchlist
-// (WETH/USDC/USDT/DAI/USDY/WBTC/AAVE on mainnet, WETH/USDC/USDT/DAI on Sepolia),
+// (WETH/USDC/USDT/DAI/USDY/WBTC/AAVE/UNI on mainnet, WETH/USDC/USDT/DAI on Sepolia),
 // each entry tagged with its ChainID, so a fresh install has working
 // defaults on whichever network is active.
 func buildTokenWatchlist() []rpc.WatchedToken {
@@ -33,6 +33,7 @@ func buildTokenWatchlist() []rpc.WatchedToken {
 		rpc.WatchedToken{Symbol: "USDY", Name: "Ondo U.S. Dollar Yield", Decimals: 18, Address: common.HexToAddress("0x96F6eF951840721AdBF46Ac996b59E0235CB985C"), ChainID: big.NewInt(1)},
 		rpc.WatchedToken{Symbol: "WBTC", Name: "Wrapped BTC", Decimals: 8, Address: common.HexToAddress("0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599"), ChainID: big.NewInt(1)},
 		rpc.WatchedToken{Symbol: "AAVE", Name: "Aave Token", Decimals: 18, Address: mainnet.AAVE, ChainID: big.NewInt(1)},
+		rpc.WatchedToken{Symbol: "UNI", Name: "Uniswap", Decimals: 18, Address: common.HexToAddress("0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"), ChainID: big.NewInt(1)},
 	)
 
 	sepolia := helpers.UniswapAddressesForChain(big.NewInt(helpers.SepoliaChainID))
