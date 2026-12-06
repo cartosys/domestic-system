@@ -97,7 +97,7 @@ The palette is retro-future dark: near-black bg, purple borders, green/blue acce
 Defined in `model_helpers.go`'s `buildTokenWatchlist()`, seeded into `model.go`'s `newModel()`
 only when the loaded config has no `WatchedTokens` yet (fresh/reset configs) — existing users'
 saved watchlists are never modified by changing the defaults here.
-Hardcoded mainnet addresses: WETH, USDC, USDT, DAI, plus USDY and WBTC. Do not duplicate or move this.
+Hardcoded mainnet addresses: WETH, USDC, USDT, DAI, plus USDY, WBTC and AAVE. Do not duplicate or move this.
 
 The vendored Ondo token list (`helpers.OndoGMTokenList`, all ~440 tokens) is not used to seed the
 watchlist and is not exposed in the UI; users add tokens by address, which is verified on-chain via
