@@ -15,7 +15,7 @@ import (
 // PoolPartyAddress is the PoolParty ERC-4626 WETH vault (AP shares) on the
 // local anvil mainnet fork (http://localhost:8546). It does not exist on
 // real mainnet; LoadPoolPartyState reports Deployed=false there.
-const PoolPartyAddress = "0xb1e483466F1c5974664d974D7381b99Ace18f4Ac"
+const PoolPartyAddress = "0xD0b6E88bA07bC67c3F0f36F8E7996bC15c6D8CFA"
 
 var (
 	poolPartyBalanceOfSelector      = crypto.Keccak256([]byte("balanceOf(address)"))[:4]

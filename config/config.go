@@ -161,7 +161,7 @@ func DefaultDapps() []DApp {
 		},
 		{
 			Name:    "Pool Party",
-			Address: "0xb1e483466F1c5974664d974D7381b99Ace18f4Ac",
+			Address: "0xD0b6E88bA07bC67c3F0f36F8E7996bC15c6D8CFA",
 			Icon:    "🌊",
 			Network: "Devnet (localhost:8546)",
 			Description: "Pool Party is an ERC-4626 vault for WETH. Deposit ETH and receive AP shares; redeem AP at any time for your share of the vault's assets.\n\n" +
