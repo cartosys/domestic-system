@@ -689,3 +689,400 @@ func (m *model) handlePoolCardClick(view poolViewKind, line, col int) (tea.Cmd, 
 	}
 	return nil, false
 }
+
+// ---- Create Pool / Add Position (Uniswap sub-view, toggled with "c") ----
+
+// Create Pool focusable fields, in tab order (numbering owned by the view).
+const (
+	cpFieldToken0     = uniswap.CreatePoolFieldToken0
+	cpFieldToken1     = uniswap.CreatePoolFieldToken1
+	cpFieldFee        = uniswap.CreatePoolFieldFee
+	cpFieldStartPrice = uniswap.CreatePoolFieldStartPrice // only when the pool doesn't exist yet
+	cpFieldRangeMode  = uniswap.CreatePoolFieldRangeMode
+	cpFieldDirection  = uniswap.CreatePoolFieldDirection
+	cpFieldMin        = uniswap.CreatePoolFieldMin
+	cpFieldMax        = uniswap.CreatePoolFieldMax
+	cpFieldAmount0    = uniswap.CreatePoolFieldAmount0
+	cpFieldAmount1    = uniswap.CreatePoolFieldAmount1
+	cpFieldReview     = uniswap.CreatePoolFieldReview
+	cpFieldCount      = uniswap.CreatePoolFieldCount
+)
+
+// Range modes, cycled on the range-mode field.
+const (
+	cpRangePercent = iota // ±createPoolRangePct around the current price
+	cpRangeFull
+	cpRangeCustom
+)
+
+const createPoolRangePct = 0.05
+
+// createPoolState is the V4 "New position" screen. token0/token1 are always
+// sorted by address (native ETH, the zero address, is always token0), which
+// is the order the pool key and all tick math use; "invert" only flips how
+// prices are displayed and entered.
+type createPoolState struct {
+	token0, token1 uniswap.TokenOption
+	feeIdx         int // index into helpers.V4FeeTiers
+
+	checking bool
+	checked  bool
+	checkErr string
+	pool     helpers.V4PoolState
+
+	refPrice  float64 // suggested starting price (token1 per token0) for new pools
+	refSource string
+
+	startPrice string // typed starting price for new pools, in display direction
+
+	rangeMode            int
+	tickLower, tickUpper int32
+	invert               bool
+	minInput, maxInput   string // non-empty while the user is typing a custom bound
+
+	amount0, amount1 string
+	lastEdited       int // 0 or 1: which amount the other is derived from
+	amountErr        string
+
+	bal0, bal1 *big.Int
+
+	focus       int
+	selecting   bool
+	selectorFor int // 0 = token0 slot, 1 = token1 slot
+	selectorIdx int
+}
+
+func (cp *createPoolState) tier() helpers.V4FeeTier { return helpers.V4FeeTiers[cp.feeIdx] }
+
+func (cp *createPoolState) key() helpers.V4PoolKey {
+	t := cp.tier()
+	return helpers.V4PoolKey{Currency0: cp.token0.Address, Currency1: cp.token1.Address, Fee: t.Fee, TickSpacing: t.TickSpacing}
+}
+
+// setPair stores a and b sorted by address.
+func (cp *createPoolState) setPair(a, b uniswap.TokenOption) {
+	if strings.ToLower(a.Address.Hex()) > strings.ToLower(b.Address.Hex()) {
+		a, b = b, a
+	}
+	cp.token0, cp.token1 = a, b
+}
+
+// displayPrice converts a token1-per-token0 price to the display direction.
+func (cp *createPoolState) displayPrice(p float64) float64 {
+	if cp.invert && p != 0 {
+		return 1 / p
+	}
+	return p
+}
+
+// startPriceRaw is the typed starting price as token1 per token0, or 0.
+func (cp *createPoolState) startPriceRaw() float64 {
+	r, ok := new(big.Rat).SetString(cp.startPrice)
+	if !ok || r.Sign() <= 0 {
+		return 0
+	}
+	f, _ := r.Float64()
+	return cp.displayPrice(f)
+}
+
+// currentSqrt is the pool's live sqrt price, or the typed starting price for
+// a new pool; nil when neither is known.
+func (cp *createPoolState) currentSqrt() *big.Int {
+	if cp.pool.Exists {
+		return cp.pool.SqrtPriceX96
+	}
+	if p := cp.startPriceRaw(); p > 0 {
+		return helpers.SqrtPriceX96FromPrice(p, cp.token0.Decimals, cp.token1.Decimals)
+	}
+	return nil
+}
+
+func (cp *createPoolState) currentTick() (int32, bool) {
+	if cp.pool.Exists {
+		return cp.pool.Tick, true
+	}
+	if p := cp.startPriceRaw(); p > 0 {
+		return helpers.V4PriceToTick(p, cp.token0.Decimals, cp.token1.Decimals), true
+	}
+	return 0, false
+}
+
+// currentPrice is token1 per token0 at the current/starting price, or 0.
+func (cp *createPoolState) currentPrice() float64 {
+	if sp := cp.currentSqrt(); sp != nil {
+		return helpers.SqrtPriceX96ToPrice(sp, cp.token0.Decimals, cp.token1.Decimals)
+	}
+	return 0
+}
+
+func (cp *createPoolState) tickPrice(tick int32) float64 {
+	return helpers.V4TickToPrice(tick, cp.token0.Decimals, cp.token1.Decimals)
+}
+
+// applyRange recomputes tickLower/tickUpper for the ±% and full-range modes.
+// Custom ranges keep their ticks, seeded from ±% the first time.
+func (cp *createPoolState) applyRange() {
+	sp := cp.tier().TickSpacing
+	switch cp.rangeMode {
+	case cpRangeFull:
+		cp.tickLower, cp.tickUpper = helpers.V4MinUsableTick(sp), helpers.V4MaxUsableTick(sp)
+	case cpRangePercent:
+		if t, ok := cp.currentTick(); ok {
+			cp.tickLower, cp.tickUpper = helpers.V4PercentRangeTicks(t, createPoolRangePct, sp)
+		}
+	case cpRangeCustom:
+		if cp.tickLower == 0 && cp.tickUpper == 0 {
+			if t, ok := cp.currentTick(); ok {
+				cp.tickLower, cp.tickUpper = helpers.V4PercentRangeTicks(t, createPoolRangePct, sp)
+			}
+		}
+		cp.tickLower = helpers.SnapTickDown(cp.tickLower, sp)
+		cp.tickUpper = helpers.SnapTickUp(cp.tickUpper, sp)
+	}
+	if cp.tickUpper <= cp.tickLower {
+		cp.tickUpper = cp.tickLower + sp
+	}
+	cp.recomputeAmounts()
+}
+
+// displayBounds returns the (min, max) prices in display direction. In the
+// inverted direction the lower tick gives the max price.
+func (cp *createPoolState) displayBounds() (float64, float64) {
+	lo, hi := cp.tickPrice(cp.tickLower), cp.tickPrice(cp.tickUpper)
+	if cp.invert {
+		return 1 / hi, 1 / lo
+	}
+	return lo, hi
+}
+
+// stepBound moves the displayed min (which=0) or max (which=1) bound one
+// tick spacing up (dir=+1) or down (dir=-1), switching to a custom range.
+func (cp *createPoolState) stepBound(which, dir int) {
+	sp := cp.tier().TickSpacing
+	if cp.invert {
+		which, dir = 1-which, -dir // display min ↔ tickUpper, and price up = tick down
+	}
+	if which == 0 {
+		cp.tickLower += int32(dir) * sp
+	} else {
+		cp.tickUpper += int32(dir) * sp
+	}
+	cp.rangeMode = cpRangeCustom
+	cp.applyRange()
+}
+
+// commitBoundInput turns a typed min/max price into a snapped tick.
+func (cp *createPoolState) commitBoundInput(which int) {
+	in := &cp.minInput
+	if which == 1 {
+		in = &cp.maxInput
+	}
+	defer func() { *in = "" }()
+	r, ok := new(big.Rat).SetString(*in)
+	if !ok || r.Sign() <= 0 {
+		return
+	}
+	f, _ := r.Float64()
+	raw := cp.displayPrice(f)
+	tick := helpers.V4PriceToTick(raw, cp.token0.Decimals, cp.token1.Decimals)
+	if cp.invert {
+		which = 1 - which
+	}
+	if which == 0 {
+		cp.tickLower = tick
+	} else {
+		cp.tickUpper = tick
+	}
+	cp.rangeMode = cpRangeCustom
+	cp.applyRange()
+}
+
+// depositable reports which sides the current range takes: a range entirely
+// above the price is token0-only, entirely below is token1-only.
+func (cp *createPoolState) depositable() (side0, side1 bool) {
+	t, ok := cp.currentTick()
+	if !ok {
+		return true, true
+	}
+	return t < cp.tickUpper, t >= cp.tickLower
+}
+
+// recomputeAmounts derives the non-edited amount from the edited one.
+func (cp *createPoolState) recomputeAmounts() {
+	cp.amountErr = ""
+	sqrtP := cp.currentSqrt()
+	if sqrtP == nil {
+		return
+	}
+	d0, d1 := cp.depositable()
+	if !d0 {
+		cp.amount0 = ""
+		cp.lastEdited = 1
+	}
+	if !d1 {
+		cp.amount1 = ""
+		cp.lastEdited = 0
+	}
+	sqrtA, sqrtB := helpers.SqrtPriceAtTick(cp.tickLower), helpers.SqrtPriceAtTick(cp.tickUpper)
+	if cp.lastEdited == 0 {
+		a0, ok := parseUnits(cp.amount0, cp.token0.Decimals)
+		if !ok || !d1 {
+			return
+		}
+		lo := sqrtA
+		if sqrtP.Cmp(sqrtA) > 0 {
+			lo = sqrtP
+		}
+		l := helpers.LiquidityForAmount0(lo, sqrtB, a0)
+		_, a1 := helpers.AmountsForLiquidity(sqrtP, sqrtA, sqrtB, l)
+		cp.amount1 = formatUnits(a1, cp.token1.Decimals)
+		return
+	}
+	a1, ok := parseUnits(cp.amount1, cp.token1.Decimals)
+	if !ok || !d0 {
+		return
+	}
+	hi := sqrtB
+	if sqrtP.Cmp(sqrtB) < 0 {
+		hi = sqrtP
+	}
+	l := helpers.LiquidityForAmount1(sqrtA, hi, a1)
+	a0, _ := helpers.AmountsForLiquidity(sqrtP, sqrtA, sqrtB, l)
+	cp.amount0 = formatUnits(a0, cp.token0.Decimals)
+}
+
+// mintPlan computes liquidity and the slippage-padded max amounts for the
+// current inputs, failing loud on anything the packaged tx would revert on.
+func (cp *createPoolState) mintPlan() (liq, max0, max1 *big.Int, err error) {
+	sqrtP := cp.currentSqrt()
+	if sqrtP == nil {
+		return nil, nil, nil, fmt.Errorf("enter a starting price first")
+	}
+	a0, _ := parseUnits(cp.amount0, cp.token0.Decimals)
+	a1, _ := parseUnits(cp.amount1, cp.token1.Decimals)
+	if a0 == nil {
+		a0 = big.NewInt(0)
+	}
+	if a1 == nil {
+		a1 = big.NewInt(0)
+	}
+	sqrtA, sqrtB := helpers.SqrtPriceAtTick(cp.tickLower), helpers.SqrtPriceAtTick(cp.tickUpper)
+	liq = helpers.LiquidityForAmounts(sqrtP, sqrtA, sqrtB, a0, a1)
+	if liq.Sign() == 0 {
+		return nil, nil, nil, fmt.Errorf("enter a deposit amount")
+	}
+	n0, n1 := helpers.AmountsForLiquidity(sqrtP, sqrtA, sqrtB, liq)
+	pad := func(x *big.Int) *big.Int { // +0.5% slippage, matching swaps
+		if x.Sign() == 0 {
+			return x
+		}
+		y := new(big.Int).Mul(x, big.NewInt(1005))
+		return y.Div(y, big.NewInt(1000)).Add(y, big.NewInt(1))
+	}
+	max0, max1 = pad(n0), pad(n1)
+	if cp.bal0 != nil && max0.Cmp(cp.bal0) > 0 {
+		return nil, nil, nil, fmt.Errorf("insufficient %s: need %s (incl. 0.5%% slippage), have %s",
+			cp.token0.Symbol, formatUnits(max0, cp.token0.Decimals), formatUnits(cp.bal0, cp.token0.Decimals))
+	}
+	if cp.bal1 != nil && max1.Cmp(cp.bal1) > 0 {
+		return nil, nil, nil, fmt.Errorf("insufficient %s: need %s (incl. 0.5%% slippage), have %s",
+			cp.token1.Symbol, formatUnits(max1, cp.token1.Decimals), formatUnits(cp.bal1, cp.token1.Decimals))
+	}
+	return liq, max0, max1, nil
+}
+
+// createPoolView formats the Create Pool state for uniswap.RenderCreatePool.
+func (m model) createPoolView() uniswap.CreatePoolView {
+	cp := m.createPool
+	v := uniswap.CreatePoolView{
+		Token0: cp.token0.Symbol, Token1: cp.token1.Symbol,
+		FeeIdx:   cp.feeIdx,
+		Checking: cp.checking, Checked: cp.checked, Exists: cp.pool.Exists, CheckErr: cp.checkErr,
+		RefSource: cp.refSource, StartPrice: cp.startPrice,
+		RangeMode:  cp.rangeMode,
+		RangeLabel: fmt.Sprintf("±%g%%", createPoolRangePct*100),
+		Amount0:    cp.amount0, Amount1: cp.amount1, AmountErr: cp.amountErr,
+		Focus:     cp.focus,
+		Selecting: cp.selecting, SelectorIdx: cp.selectorIdx,
+		Base: cp.token0.Symbol, Quote: cp.token1.Symbol,
+	}
+	if cp.checking {
+		v.Spinner = m.spin.View()
+	}
+	if cp.invert {
+		v.Base, v.Quote = v.Quote, v.Base
+	}
+	for _, t := range helpers.V4FeeTiers {
+		v.FeeTiers = append(v.FeeTiers, t.Label)
+	}
+	if cp.bal0 != nil {
+		v.Bal0 = formatUnits(cp.bal0, cp.token0.Decimals)
+	}
+	if cp.bal1 != nil {
+		v.Bal1 = formatUnits(cp.bal1, cp.token1.Decimals)
+	}
+	if cp.checked || cp.checkErr != "" {
+		id := cp.pool.PoolID.Hex()
+		v.PoolID = id[:10] + "…" + id[len(id)-4:]
+	}
+	if cp.pool.Liquidity != nil {
+		f, _ := new(big.Float).SetInt(cp.pool.Liquidity).Float64()
+		v.Liquidity = fmt.Sprintf("%.3g", f)
+	}
+	v.Dep0, v.Dep1 = cp.depositable()
+	if cur := cp.currentPrice(); cur > 0 {
+		v.CurrentPrice = formatPriceInput(cp.displayPrice(cur))
+	}
+	if cp.checked {
+		lo, hi := cp.displayBounds()
+		cur := cp.displayPrice(cp.currentPrice())
+		pct := func(p float64) string {
+			if cur <= 0 {
+				return ""
+			}
+			return fmt.Sprintf("%+.2f%% vs current", (p/cur-1)*100)
+		}
+		v.MinPrice, v.MaxPrice = formatPriceInput(lo), formatPriceInput(hi)
+		v.MinPct, v.MaxPct = pct(lo), pct(hi)
+		if cp.rangeMode == cpRangeFull {
+			v.MinPrice, v.MaxPrice = "0", "∞"
+			v.MinPct, v.MaxPct = "full range", "full range"
+		}
+	}
+	if cp.minInput != "" {
+		v.MinPrice, v.MinEditing = cp.minInput, true
+	}
+	if cp.maxInput != "" {
+		v.MaxPrice, v.MaxEditing = cp.maxInput, true
+	}
+	if cp.selecting {
+		for _, t := range m.createPoolSelectorTokens() {
+			v.SelectorTokens = append(v.SelectorTokens, t.Symbol)
+		}
+	}
+	return v
+}
+
+// parseUnits converts a decimal string to base units exactly (big.Rat, as
+// the ETH send path does), truncating digits past the token's decimals.
+func parseUnits(s string, decimals uint8) (*big.Int, bool) {
+	r, ok := new(big.Rat).SetString(s)
+	if !ok || r.Sign() < 0 {
+		return nil, false
+	}
+	r.Mul(r, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)))
+	return new(big.Int).Quo(r.Num(), r.Denom()), true
+}
+
+// formatUnits renders base units with up to 6 decimals, trailing zeros trimmed.
+func formatUnits(x *big.Int, decimals uint8) string {
+	if x == nil {
+		return "0"
+	}
+	f := new(big.Float).Quo(new(big.Float).SetInt(x), new(big.Float).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)))
+	s := f.Text('f', 6)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	return s
+}

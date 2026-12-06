@@ -869,7 +869,7 @@ func (m *model) View() string {
 		usedHeight := lipgloss.Height(headerPanel) + lipgloss.Height(pageContent) + lipgloss.Height(nav)
 		viewportHeight := helpers.Max(3, m.h-usedHeight-4)
 		m.logViewport.Height = viewportHeight
-		logFocused := m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList &&
+		logFocused := m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList && !m.uniswapShowingCreatePool &&
 			m.activePage == config.PageUniswap && m.focusedPanel == focusedPanelLog
 		logPanel = logview.Render(m.w, viewportHeight, m.logReady, m.logSpinner.View(), m.logViewport, logFocused)
 		// log border top = m.h - height(logPanel); +3 for top border(1)+title(1)+blank(1)
@@ -1040,11 +1040,15 @@ func (m *model) renderWalletsPage(headerPanel string) (pageContent, nav string) 
 
 func (m *model) renderUniswapPage(headerPanel string) (pageContent, nav string) {
 	tokens := m.buildTokenList()
-	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList)
+	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList, m.uniswapShowingCreatePool)
 
 	if m.uniswapShowingSelector {
 		c := uniswap.RenderTokenSelector(m.w, m.h-8, tokens, m.uniswapSelectorIdx, m.uniswapSelectorFor == 0)
 		return c, navStr
+	}
+	if m.uniswapShowingCreatePool {
+		c := uniswap.RenderCreatePool(m.w-2, m.createPoolView())
+		return styles.PanelStyle.Width(m.contentW).Render(c), navStr
 	}
 	if m.uniswapShowingLiquidity {
 		c := uniswap.RenderLiquidity(m.w-2, m.h-8, m.liquidityPositions, m.liquidityLoading,

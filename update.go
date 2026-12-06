@@ -196,6 +196,10 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleUniswapQuote(msg)
 	case pairLookupResultMsg:
 		return m.handlePairLookupResult(msg)
+	case createPoolCheckMsg:
+		return m.handleCreatePoolCheck(msg)
+	case createPoolBalancesMsg:
+		return m.handleCreatePoolBalances(msg)
 	case liquidityPositionsMsg:
 		return m.handleLiquidityPositions(msg)
 	case ensLookupResultMsg:
@@ -381,7 +385,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.poolListViewport, cmd = m.poolListViewport.Update(msg)
 				return m, cmd
 			}
-			v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList
+			v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList && !m.uniswapShowingCreatePool
 			bothVisible := v4Visible && m.logEnabled && m.logReady
 			var cmd tea.Cmd
 			switch {
@@ -499,7 +503,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.poolListViewport, cmd = m.poolListViewport.Update(msg)
 			return m, cmd
 		}
-		v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList
+		v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList && !m.uniswapShowingCreatePool
 		bothVisible := v4Visible && m.logEnabled && m.logReady
 		var cmd tea.Cmd
 		switch {
@@ -564,7 +568,7 @@ func (m *model) handleMouseLeft(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList
+	v4Visible := m.activePage == config.PageUniswap && m.poolEventMonitorActive && !m.uniswapShowingLiquidity && !m.uniswapShowingPoolList && !m.uniswapShowingCreatePool
 	if v4Visible && m.v4Scroll.PanelTop > 0 {
 		if m.v4Scroll.HitTest(msg.X, msg.Y, m.v4Scroll.PanelTop+m.v4EventsViewport.Height-1) {
 			m.v4Scroll.Dragging = true

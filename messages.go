@@ -293,3 +293,21 @@ type oscillatorSeriesMsg struct {
 	ethChange []float64 // WETH's day-over-day close delta, day-aligned to days; nil if WETH isn't in the basket
 	err       error
 }
+
+// createPoolCheckMsg carries the V4 pool-existence check for the Create Pool
+// screen, plus a suggested starting price when the pool doesn't exist yet.
+type createPoolCheckMsg struct {
+	key       helpers.V4PoolKey
+	state     helpers.V4PoolState
+	refPrice  float64
+	refSource string
+	err       error
+}
+
+// createPoolBalancesMsg carries the owner's balances of the Create Pool pair.
+type createPoolBalancesMsg struct {
+	owner          string
+	token0, token1 common.Address
+	bal0, bal1     *big.Int
+	err            error
+}

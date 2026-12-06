@@ -73,6 +73,7 @@ type UniswapNetworkAddresses struct {
 	USDT   common.Address
 	DAI    common.Address
 	SPCXon common.Address // SpaceX (Ondo Tokenized) — mainnet only
+	AAVE   common.Address // default token B for Create Pool — mainnet only
 
 	// Uniswap V3
 	FactoryV3    common.Address // V3 factory, for on-chain getPool() lookups
@@ -101,6 +102,7 @@ var mainnetUniswapAddresses = UniswapNetworkAddresses{
 	USDT:   common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"),
 	DAI:    DAIAddress,
 	SPCXon: common.HexToAddress("0xc9eef266834730340A55B6CC24621B31BAF55581"),
+	AAVE:   common.HexToAddress("0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9"),
 
 	FactoryV3:    common.HexToAddress("0x1F98431c8aD98523631AE4a59f267346ea31F984"),
 	QuoterV2:     common.HexToAddress("0x61fFE014bA17989E743c5F6cB21bF9697530B21e"),

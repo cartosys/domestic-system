@@ -50,6 +50,7 @@ Tests in `rpc/rpc_test.go` and `helpers/uniswap_test.go` skip without `ETH_RPC_U
 | `helpers/uniswap.go` | Uniswap V2 swap quote logic + `ResolvePairOnChain` (V2/V3/V4 dispatch) |
 | `helpers/uniswap_v3.go` | Uniswap V3 swap quote logic (QuoterV2 simulation) |
 | `helpers/uniswap_v4_quote.go` | Uniswap V4 swap quote logic (V4Quoter simulation) + V4 pool resolution |
+| `helpers/uniswap_v4_liquidity.go` | Uniswap V4 LP math (TickMath/LiquidityAmounts ports), PositionManager mint calldata, pool-existence check + starting-price reference for the Create Pool screen (`c` on the Uniswap page) |
 | `helpers/uniswap_v4_listener.go` | Uniswap V4 event listener + on-demand pool reads (separate from quote logic) |
 | `helpers/ondo_tokens.go` | Vendored Ondo Global Markets token list (`go:embed`), all ~440 tokens |
 | `helpers/ondo_v4_pools.go` | Vendored Ondo Global Markets V4 pool discovery index (`go:embed`) |
@@ -119,7 +120,7 @@ Load/save only through `config/config.go`. Config path: `~/.charm-wallet-config.
 - **No on-chain transaction broadcasting, except for user-pasted pre-signed transactions**, which may be submitted via `eth_sendRawTransaction` to the user's configured RPC endpoint. Unsigned txs built by the app are still packaged as EIP-681/EIP-4527 QR only — the app never signs anything itself.
 - **No telemetry, analytics, or external HTTP** outside user-configured RPC endpoints, with one narrow exception: `cmd/updateondotokens` and `cmd/discoverondopools` are maintainer-run dev tools, never invoked by the shipped TUI binary (`go run .` / the built app never calls them) — the same category as `go mod tidy` fetching a module. Anything reachable from the running app still must not make outside HTTP calls.
 - **No custodial services or hosted backends.**
-- Uniswap quoting resolves pools fully on-chain across V2 (pair reserves), V3 (QuoterV2 simulation), and V4 (V4Quoter simulation) — see `helpers.ResolvePairOnChain`. V4 has no on-chain factory/registry to query live (a pool's existence is only knowable from having observed its `Initialize` event), so V4 resolution uses a vendored discovery index (`helpers/data/ondo_v4_pools.json`, rebuilt by `cmd/discoverondopools`) plus a bounded recent-block fallback scan — never an unbounded scan or a hand-typed pair-address table. Do not add multi-hop routing; every quote/swap is single-pool, single-hop, matching V2/V3 scope.
+- Uniswap quoting resolves pools fully on-chain across V2 (pair reserves), V3 (QuoterV2 simulation), and V4 (V4Quoter simulation) — see `helpers.ResolvePairOnChain`. V4 has no on-chain factory/registry to enumerate (discovering *which* pools exist for a pair is only possible from having observed their `Initialize` events; a fully-specified pool key, by contrast, can be checked directly — `StateView.getSlot0(poolId)` has a non-zero `sqrtPriceX96` iff the pool is initialized, which is how `helpers.CheckV4Pool` works), so V4 resolution uses a vendored discovery index (`helpers/data/ondo_v4_pools.json`, rebuilt by `cmd/discoverondopools`) plus a bounded recent-block fallback scan — never an unbounded scan or a hand-typed pair-address table. Do not add multi-hop routing; every quote/swap is single-pool, single-hop, matching V2/V3 scope.
 
 ---
 

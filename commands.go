@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"os/exec"
@@ -676,6 +677,157 @@ func packageSwapTransactionV4(client *rpc.Client, fromAddr string, fromToken, to
 	}
 }
 
+// checkCreatePool reads whether the V4 pool for key is initialized and, when
+// it isn't, suggests a starting price from the deepest existing pool of the
+// same pair (helpers.V4ReferencePrice).
+func checkCreatePool(rpcURL string, key helpers.V4PoolKey, decimals0, decimals1 uint8) tea.Cmd {
+	return func() tea.Msg {
+		st, err := helpers.CheckV4Pool(rpcURL, key)
+		if err != nil {
+			return createPoolCheckMsg{key: key, state: st, err: err}
+		}
+		msg := createPoolCheckMsg{key: key, state: st}
+		if !st.Exists {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			msg.refPrice, msg.refSource, _ = helpers.V4ReferencePrice(ctx, rpcURL, key, decimals0, decimals1)
+		}
+		return msg
+	}
+}
+
+// fetchCreatePoolBalances loads the owner's balances of the pair (native ETH
+// via the wallet ETH balance, ERC20s via balanceOf).
+func fetchCreatePoolBalances(client *rpc.Client, owner string, t0, t1 uniswap.TokenOption) tea.Cmd {
+	return func() tea.Msg {
+		var watch []rpc.WatchedToken
+		for _, t := range []uniswap.TokenOption{t0, t1} {
+			if !t.IsETH {
+				watch = append(watch, rpc.WatchedToken{Symbol: t.Symbol, Decimals: t.Decimals, Address: t.Address})
+			}
+		}
+		d := rpc.LoadWalletDetails(client, common.HexToAddress(owner), watch)
+		msg := createPoolBalancesMsg{owner: owner, token0: t0.Address, token1: t1.Address}
+		if d.ErrMessage != "" {
+			msg.err = errors.New(d.ErrMessage)
+			return msg
+		}
+		bal := func(t uniswap.TokenOption) *big.Int {
+			if t.IsETH {
+				return d.EthWei
+			}
+			for _, tb := range d.Tokens {
+				if tb.Address == t.Address {
+					return tb.Balance
+				}
+			}
+			return big.NewInt(0) // LoadWalletDetails omits zero balances
+		}
+		msg.bal0, msg.bal1 = bal(t0), bal(t1)
+		return msg
+	}
+}
+
+// packageV4MintTransaction packages PositionManager.multicall([initializePool?,
+// modifyLiquidities(MINT_POSITION, SETTLE_PAIR, SWEEP)]) as an unsigned
+// EIP-4527 tx. Each ERC20 side spends through Permit2 (ERC20→Permit2, then
+// Permit2→PositionManager), with the same one-approval-per-attempt limit as
+// packageSwapTransactionV4: more than one missing approval fails loud.
+func packageV4MintTransaction(client *rpc.Client, fromAddr string, t0, t1 uniswap.TokenOption, p helpers.V4MintParams, summary, rpcURL string, chainID *big.Int) tea.Cmd {
+	return func() tea.Msg {
+		addrs := helpers.UniswapAddressesForChain(chainID)
+		posMgr := addrs.V4PositionManager
+		from := common.HexToAddress(fromAddr)
+		p.Owner = from
+
+		type approval struct {
+			label string
+			to    common.Address
+			gas   uint64
+			data  []byte
+		}
+		var approvals []approval
+		for _, side := range []struct {
+			tok uniswap.TokenOption
+			amt *big.Int
+		}{{t0, p.Amount0Max}, {t1, p.Amount1Max}} {
+			if side.tok.IsETH || side.amt.Sign() == 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			erc20Allowance, err := rpc.ERC20Allowance(ctx, client, side.tok.Address, from, rpc.Permit2Address)
+			cancel()
+			if err != nil || erc20Allowance.Cmp(side.amt) < 0 {
+				approvals = append(approvals, approval{side.tok.Symbol + " ERC20→Permit2", side.tok.Address, 60000, buildApproveCalldata(rpc.Permit2Address, side.amt)})
+			}
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+			p2Amount, p2Exp, err := rpc.Permit2Allowance(ctx2, client, side.tok.Address, from, posMgr)
+			cancel2()
+			if err != nil || p2Amount.Cmp(side.amt) < 0 || p2Exp <= uint64(time.Now().Unix()) {
+				data, perr := buildPermit2ApproveCalldata(side.tok.Address, posMgr, side.amt, uint64(time.Now().Unix()+60*60*24*30))
+				if perr != nil {
+					return packageTransactionMsg{err: perr}
+				}
+				approvals = append(approvals, approval{side.tok.Symbol + " Permit2→PositionManager", rpc.Permit2Address, 80000, data})
+			}
+		}
+		if len(approvals) > 1 {
+			labels := make([]string, len(approvals))
+			for i, a := range approvals {
+				labels[i] = a.label
+			}
+			return packageTransactionMsg{err: fmt.Errorf(
+				"this position needs %d approvals first (%s). This app packages one approve step per attempt — "+
+					"submit to sign the first approval, wait for it to confirm, then press Review again for the next",
+				len(approvals), strings.Join(labels, ", "))}
+		}
+
+		calldata, err := helpers.BuildV4MintCalldata(p, big.NewInt(time.Now().Unix()+1200))
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		value := big.NewInt(0)
+		if t0.IsETH {
+			value = p.Amount0Max
+		}
+
+		tp, err := rpc.FetchTxParams(rpcURL, from)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		nonce := tp.Nonce
+		var approveQRData, approveJSON string
+		if len(approvals) == 1 {
+			a := approvals[0]
+			approveQRData, approveJSON, err = rpc.BuildUnsignedTxEIP4527(from, a.to, big.NewInt(0), a.gas, a.data, tp.Nonce, tp.Tip, tp.MaxFee, tp.ChainID)
+			if err != nil {
+				return packageTransactionMsg{err: err}
+			}
+			nonce++
+		}
+
+		// Estimate only when nothing is pending: with an approval still
+		// unsigned the mint would revert in simulation.
+		gas := uint64(600000)
+		if len(approvals) == 0 {
+			if est, err := rpc.EstimateGasWithBuffer(rpcURL, from, posMgr, value, calldata); err == nil {
+				gas = est
+			} else {
+				return packageTransactionMsg{err: fmt.Errorf("mint simulation failed: %w", err)}
+			}
+		}
+		urStr, txJSON, err := rpc.BuildUnsignedTxEIP4527(from, posMgr, value, gas, calldata, nonce, tp.Tip, tp.MaxFee, tp.ChainID)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		if len(approvals) == 1 {
+			summary += "\nApproval first: " + approvals[0].label
+		}
+		summary += "\nPositionManager: " + posMgr.Hex()
+		return packageTransactionMsg{txDisplay: summary, txJSON: txJSON, qrData: urStr, format: "EIP-4527", approveQRData: approveQRData, approveJSON: approveJSON}
+	}
+}
+
 // buildPermit2ApproveCalldata ABI-encodes Permit2's
 // approve(address token, address spender, uint160 amount, uint48 expiration).
 // [VERIFY] against Permit2's verified Etherscan source alongside rpc.Permit2Address.
@@ -685,7 +837,8 @@ func buildPermit2ApproveCalldata(token, spender common.Address, amount *big.Int,
 	if err != nil {
 		return nil, err
 	}
-	return parsedABI.Pack("approve", token, spender, amount, expiration)
+	// go-ethereum packs uint48 only from *big.Int (native ints are for 8/16/32/64 bits).
+	return parsedABI.Pack("approve", token, spender, amount, new(big.Int).SetUint64(expiration))
 }
 
 // -------------------- CLIPBOARD --------------------

@@ -327,6 +327,10 @@ type model struct {
 	poolListSpans          []uniswap.CardSpan
 	poolListPager          poolPager // lazily-paged, search-filtered pool rows
 
+	// Create Pool / Add Position view (Uniswap sub-view, toggled with "c")
+	uniswapShowingCreatePool bool
+	createPool               createPoolState
+
 	// Live pool-state reads for expanded cards, shared by the Pool List and V4 events views.
 	poolDetails map[string]*poolDetailState
 

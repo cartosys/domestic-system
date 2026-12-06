@@ -29,7 +29,7 @@ type TokenOption struct {
 // poolMonitorActive controls the color of the pool event monitor hotkey.
 // liquidityActive controls the color of the liquidity hotkey.
 // blockScanActive controls the color of the block scan hotkey.
-func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive bool) string {
+func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive, createPoolActive bool) string {
 	var pItem string
 	if poolMonitorActive {
 		pKey := lipgloss.NewStyle().Foreground(styles.CError).Bold(true).Render("p")
@@ -66,6 +66,15 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		oItem = styles.Key("o") + " pool list"
 	}
 
+	var cItem string
+	if createPoolActive {
+		cKey := lipgloss.NewStyle().Foreground(styles.CAccent2).Bold(true).Render("c")
+		cLabel := lipgloss.NewStyle().Foreground(styles.CAccent2).Render("create pool")
+		cItem = cKey + " " + cLabel
+	} else {
+		cItem = styles.Key("c") + " create pool"
+	}
+
 	left := strings.Join([]string{
 		styles.Key("↑/↓") + " navigate",
 		styles.Key("m") + " max",
@@ -74,6 +83,7 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		qItem,
 		bItem,
 		oItem,
+		cItem,
 	}, "   ")
 
 	return styles.NavStyle.Width(width).Render(left)
@@ -985,4 +995,256 @@ func liquidityFormatAmount(amount *big.Int, decimals uint8) string {
 	)
 	value := new(big.Float).Quo(new(big.Float).SetInt(amount), divisor)
 	return value.Text('f', 6)
+}
+
+// Create Pool focusable fields, in tab order. Shared with the key handler so
+// focus numbering has one source.
+const (
+	CreatePoolFieldToken0 = iota
+	CreatePoolFieldToken1
+	CreatePoolFieldFee
+	CreatePoolFieldStartPrice
+	CreatePoolFieldRangeMode
+	CreatePoolFieldDirection
+	CreatePoolFieldMin
+	CreatePoolFieldMax
+	CreatePoolFieldAmount0
+	CreatePoolFieldAmount1
+	CreatePoolFieldReview
+	CreatePoolFieldCount
+)
+
+// CreatePoolView is everything the "New position" screen shows, pre-formatted
+// by the model so this renderer stays free of pool math.
+type CreatePoolView struct {
+	Token0, Token1 string
+	Bal0, Bal1     string // "" while loading / no wallet
+	FeeTiers       []string
+	FeeIdx         int
+
+	Checking  bool
+	Checked   bool
+	Exists    bool
+	CheckErr  string
+	PoolID    string
+	Liquidity string
+	RefSource string // where a new pool's suggested starting price came from
+
+	StartPrice  string
+	Base, Quote string // display direction: prices are Quote per Base
+
+	RangeMode    int // 0 = ±5%, 1 = full range, 2 = custom
+	RangeLabel   string
+	CurrentPrice string
+	MinPrice     string
+	MaxPrice     string
+	MinPct       string
+	MaxPct       string
+	MinEditing   bool
+	MaxEditing   bool
+
+	Amount0, Amount1 string
+	Dep0, Dep1       bool
+	AmountErr        string
+
+	Focus   int
+	Spinner string
+
+	Selecting      bool
+	SelectorTokens []string
+	SelectorIdx    int
+}
+
+// RenderCreatePool renders the V4 "New position" screen, laid out like the
+// Uniswap web app: pair & fee, price range, deposit amounts, then Review.
+func RenderCreatePool(width int, v CreatePoolView) string {
+	w := helpers.Min(84, width-4)
+	inner := w - 6
+	// Two side-by-side bordered cards plus a 1-col gap fill inner: lipgloss
+	// Width includes padding but not the 2 border columns.
+	half := (inner - 5) / 2
+	muted := lipgloss.NewStyle().Foreground(styles.CMuted)
+	text := lipgloss.NewStyle().Foreground(styles.CText)
+	accent := lipgloss.NewStyle().Foreground(styles.CAccent2).Bold(true)
+
+	chip := func(label string, selected, focused bool) string {
+		st := lipgloss.NewStyle().Padding(0, 1).Foreground(styles.CMuted)
+		if selected {
+			st = st.Foreground(styles.CBlack).Background(styles.CAccent2).Bold(true)
+		}
+		if focused {
+			st = st.Underline(true)
+			if !selected {
+				st = st.Foreground(styles.CAccent)
+			}
+		}
+		return st.Render(label)
+	}
+	focusMark := func(f int) string {
+		if v.Focus == f {
+			return lipgloss.NewStyle().Foreground(styles.CAccent).Render("▸ ")
+		}
+		return "  "
+	}
+	card := func(focused bool, body string) string {
+		st := styles.CardNormal
+		if focused {
+			st = styles.CardFocused
+		}
+		return st.Width(w - 2).Render(body)
+	}
+	step := func(n, title string) string {
+		return lipgloss.NewStyle().Foreground(styles.CBlack).Background(styles.CBorder).Bold(true).Padding(0, 1).Render(n) +
+			" " + text.Bold(true).Render(title)
+	}
+
+	// Title + mode badge
+	mode, modeColor := "Checking pool…", styles.CMuted
+	switch {
+	case v.CheckErr != "":
+		mode, modeColor = "Pool check failed", styles.CError
+	case v.Checked && v.Exists:
+		mode, modeColor = "Add position", styles.CAccent
+	case v.Checked:
+		mode, modeColor = "Create pool", styles.CWarn
+	}
+	badge := lipgloss.NewStyle().Foreground(styles.CBlack).Background(modeColor).Bold(true).Padding(0, 1).Render(mode)
+	title := accent.Render("🦄 New position") + muted.Render("  ·  Uniswap V4")
+	gap := helpers.Max(1, w-lipgloss.Width(title)-lipgloss.Width(badge))
+	header := title + strings.Repeat(" ", gap) + badge
+
+	// 1 — pair & fee
+	tok := func(sym string, f int) string {
+		return chip(sym+" ▾", false, v.Focus == f)
+	}
+	var fees []string
+	for i, t := range v.FeeTiers {
+		fees = append(fees, chip(t, i == v.FeeIdx, v.Focus == CreatePoolFieldFee))
+	}
+	status := ""
+	switch {
+	case v.Checking:
+		status = v.Spinner + muted.Render(" checking pool…")
+	case v.CheckErr != "":
+		status = lipgloss.NewStyle().Foreground(styles.CError).Width(inner).Render("✗ " + v.CheckErr)
+	case v.Exists:
+		status = lipgloss.NewStyle().Foreground(styles.CAccent).Render("● Pool exists") +
+			muted.Render(fmt.Sprintf("  id %s  ·  liquidity %s", v.PoolID, v.Liquidity))
+	case v.Checked:
+		status = lipgloss.NewStyle().Foreground(styles.CWarn).Render("○ New pool") +
+			muted.Render(fmt.Sprintf("  id %s  ·  you'll set its starting price", v.PoolID))
+	}
+	pairFocus := v.Focus == CreatePoolFieldToken0 || v.Focus == CreatePoolFieldToken1 || v.Focus == CreatePoolFieldFee
+	card1 := card(pairFocus, step("1", "Select pair & fee tier")+"\n"+
+		focusMark(-1)+tok(v.Token0, CreatePoolFieldToken0)+text.Render(" / ")+tok(v.Token1, CreatePoolFieldToken1)+
+		muted.Render("     Fee ")+strings.Join(fees, " ")+"\n"+
+		"  "+lipgloss.NewStyle().MaxWidth(inner-2).Render(status))
+
+	// 2 — price range
+	var r []string
+	r = append(r, step("2", "Set price range"))
+	if v.Checked && !v.Exists {
+		sp := v.StartPrice
+		if sp == "" {
+			sp = muted.Render("enter a price")
+		} else {
+			sp = accent.Render(sp)
+		}
+		src := ""
+		if v.RefSource != "" {
+			src = muted.Render("  (suggested from " + v.RefSource + ")")
+		}
+		r = append(r, focusMark(CreatePoolFieldStartPrice)+muted.Render("Starting price ")+sp+muted.Render(" "+v.Quote+" per "+v.Base)+src)
+	}
+	modes := []string{v.RangeLabel, "Full range", "Custom"}
+	var mchips []string
+	for i, l := range modes {
+		mchips = append(mchips, chip(l, i == v.RangeMode, v.Focus == CreatePoolFieldRangeMode))
+	}
+	r = append(r, focusMark(CreatePoolFieldRangeMode)+strings.Join(mchips, " ")+
+		"    "+chip("⇄ "+v.Quote+" per "+v.Base, false, v.Focus == CreatePoolFieldDirection))
+	if v.CurrentPrice != "" {
+		r = append(r, "  "+muted.Render("Current price ")+text.Bold(true).Render(v.CurrentPrice)+muted.Render(" "+v.Quote+" per "+v.Base))
+	}
+	bound := func(label, price, pct string, editing, focused bool) string {
+		val := accent.Render(price)
+		if editing {
+			val = lipgloss.NewStyle().Foreground(styles.CWarn).Bold(true).Render(price + "▏")
+		}
+		body := muted.Render(label) + "\n" +
+			muted.Render("− ") + val + muted.Render(" +") + "\n" +
+			muted.Render(v.Quote+" per "+v.Base) + "\n" +
+			muted.Render(pct)
+		st := styles.CardNormal
+		if focused {
+			st = styles.CardFocused
+		}
+		return st.Width(half).Align(lipgloss.Center).Render(body)
+	}
+	r = append(r, lipgloss.JoinHorizontal(lipgloss.Top,
+		bound("Min price", v.MinPrice, v.MinPct, v.MinEditing, v.Focus == CreatePoolFieldMin),
+		" ",
+		bound("Max price", v.MaxPrice, v.MaxPct, v.MaxEditing, v.Focus == CreatePoolFieldMax)))
+	rangeFocus := v.Focus >= CreatePoolFieldStartPrice && v.Focus <= CreatePoolFieldMax
+	card2 := card(rangeFocus, strings.Join(r, "\n"))
+
+	// 3 — deposit
+	amount := func(sym, amt, bal string, ok, focused bool) string {
+		val := accent.Render(amt)
+		if amt == "" {
+			val = muted.Render("0.0")
+		}
+		if focused {
+			val += lipgloss.NewStyle().Foreground(styles.CAccent).Render("▏")
+		}
+		balTxt := "Balance: —"
+		if bal != "" {
+			balTxt = "Balance: " + bal
+		}
+		line2 := text.Bold(true).Render(sym) + "   " + muted.Render(balTxt)
+		if !ok {
+			val = muted.Render("not needed: range is past the price")
+		}
+		st := styles.CardNormal
+		if focused {
+			st = styles.CardFocused
+		}
+		return st.Width(half).Render(val + "\n" + line2)
+	}
+	d := []string{step("3", "Deposit tokens"), lipgloss.JoinHorizontal(lipgloss.Top,
+		amount(v.Token0, v.Amount0, v.Bal0, v.Dep0, v.Focus == CreatePoolFieldAmount0),
+		" ",
+		amount(v.Token1, v.Amount1, v.Bal1, v.Dep1, v.Focus == CreatePoolFieldAmount1))}
+	if v.AmountErr != "" {
+		d = append(d, lipgloss.NewStyle().Foreground(styles.CError).Width(inner).Render(v.AmountErr))
+	}
+	card3 := card(v.Focus == CreatePoolFieldAmount0 || v.Focus == CreatePoolFieldAmount1, strings.Join(d, "\n"))
+
+	// Review button
+	btnLabel := "Review → package transaction"
+	btn := lipgloss.NewStyle().Width(w - 4).Align(lipgloss.Center).
+		BorderStyle(lipgloss.RoundedBorder()).BorderForeground(styles.CBorder).Foreground(styles.CText)
+	if v.Focus == CreatePoolFieldReview {
+		btn = btn.BorderStyle(lipgloss.ThickBorder()).BorderForeground(styles.CAccent).
+			Background(styles.CAccent).Foreground(styles.CBlack).Bold(true)
+	}
+
+	hints := muted.Width(w).Align(lipgloss.Center).Render("tab/↑↓ fields · ←/→ toggle · enter pick · +/− step bound · m max · esc back")
+
+	out := lipgloss.JoinVertical(lipgloss.Center, header, card1, card2, card3, btn.Render(btnLabel), hints)
+
+	if v.Selecting {
+		var rows []string
+		rows = append(rows, accent.Render("Select token"), "")
+		for i, s := range v.SelectorTokens {
+			if i == v.SelectorIdx {
+				rows = append(rows, lipgloss.NewStyle().Foreground(styles.CAccent).Bold(true).Render("▸ "+s))
+			} else {
+				rows = append(rows, text.Render("  "+s))
+			}
+		}
+		rows = append(rows, "", muted.Render("↑/↓ choose · enter select · esc cancel"))
+		out = styles.DialogBox.Render(strings.Join(rows, "\n"))
+	}
+	return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(out)
 }
