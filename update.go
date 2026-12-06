@@ -125,6 +125,8 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case logInitMsg:
 		return m.handleLogInit()
+	case anvilDelegationClearedMsg:
+		return m.handleAnvilDelegationCleared(msg)
 	case rpcConnectedMsg:
 		return m.handleRPCConnected(msg)
 	case tokenMetadataMsg:
@@ -337,7 +339,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.saveConfig()
 				m.logSuccess(fmt.Sprintf("Activated account: %s", helpers.ShortenAddr(selectedAddr)))
 				m.activeDialog = dialogNone
-				return m, m.loadSelectedWalletDetailsFresh()
+				return m, tea.Batch(m.loadSelectedWalletDetailsFresh(), clearAnvilDelegation(m.ethClient, selectedAddr))
 			}
 		case "esc":
 			m.activeDialog = dialogNone
@@ -686,7 +688,7 @@ func (m *model) handleMouseLeft(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 							if m.activeDialog == dialogAccountList {
 								m.activeDialog = dialogNone
 							}
-							return m, m.loadSelectedWalletDetailsFresh()
+							return m, tea.Batch(m.loadSelectedWalletDetailsFresh(), clearAnvilDelegation(m.ethClient, area.Address))
 						}
 					}
 					return m, nil

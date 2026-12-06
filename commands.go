@@ -807,6 +807,36 @@ func fetchCreatePoolBalances(client *rpc.Client, owner string, t0, t1 uniswap.To
 	}
 }
 
+// clearAnvilDelegation removes an EIP-7702 delegation from addr, only when the
+// node identifies itself as anvil (a local fork). Anvil's default accounts
+// have public keys, so on a mainnet fork they inherit hostile sweeper
+// delegations that make Permit2 reject their signatures. anvil_setCode only
+// edits local fork state; any other node is left untouched.
+func clearAnvilDelegation(client *rpc.Client, address string) tea.Cmd {
+	if client == nil || !common.IsHexAddress(address) {
+		return nil
+	}
+	addr := common.HexToAddress(address)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		raw := client.Client.Client()
+		var version string
+		if err := raw.CallContext(ctx, &version, "web3_clientVersion"); err != nil || !strings.HasPrefix(strings.ToLower(version), "anvil") {
+			return anvilDelegationClearedMsg{addr: addr}
+		}
+		code, err := client.CodeAt(ctx, addr, nil)
+		if err != nil || len(code) != 23 || !bytes.HasPrefix(code, []byte{0xef, 0x01, 0x00}) {
+			return anvilDelegationClearedMsg{addr: addr, err: err}
+		}
+		msg := anvilDelegationClearedMsg{addr: addr, delegate: common.BytesToAddress(code[3:])}
+		if msg.err = raw.CallContext(ctx, nil, "anvil_setCode", addr, "0x"); msg.err == nil {
+			msg.cleared = true
+		}
+		return msg
+	}
+}
+
 // simulatePermit2 eth_calls Permit2.permit with the signature, so a
 // signature the chain would reject fails here rather than as a reverted
 // swap/mint. It needs no token allowance, so it works even while an ERC20

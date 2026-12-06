@@ -64,6 +64,15 @@ type pairLookupResultMsg struct {
 type logInitMsg struct{}
 
 // rpcConnectedMsg contains result of RPC connection attempt
+// anvilDelegationClearedMsg reports clearing an EIP-7702 delegation from the
+// active wallet on a local anvil node (cleared=false: nothing to do).
+type anvilDelegationClearedMsg struct {
+	addr     common.Address
+	delegate common.Address
+	cleared  bool
+	err      error
+}
+
 type rpcConnectedMsg struct {
 	client *rpc.Client
 	err    error

@@ -40,9 +40,21 @@ func (m *model) handleRPCConnected(msg rpcConnectedMsg) (tea.Model, tea.Cmd) {
 		m.rpcConnected = true
 		m.pairCache = make(map[string]pairCacheEntry) // chain may have changed
 		m.logSuccess(fmt.Sprintf("RPC connected to `%s`", msg.client.URL))
+		clear := clearAnvilDelegation(m.ethClient, m.activeAddress)
 		if m.activePage == config.PageWallets && m.detailsInWallets && len(m.accounts) > 0 {
-			return m, m.loadSelectedWalletDetails()
+			return m, tea.Batch(m.loadSelectedWalletDetails(), clear)
 		}
+		return m, clear
+	}
+	return m, nil
+}
+
+func (m *model) handleAnvilDelegationCleared(msg anvilDelegationClearedMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.cleared:
+		m.logWarn(fmt.Sprintf("anvil fork: cleared EIP-7702 delegation on `%s` (was → `%s`) so Permit2 signatures verify", helpers.ShortenAddr(msg.addr.Hex()), helpers.ShortenAddr(msg.delegate.Hex())))
+	case msg.err != nil:
+		m.logError(fmt.Sprintf("anvil fork: could not clear EIP-7702 delegation on `%s`: `%s`", helpers.ShortenAddr(msg.addr.Hex()), msg.err.Error()))
 	}
 	return m, nil
 }

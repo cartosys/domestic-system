@@ -113,6 +113,10 @@ made by the user with `cast wallet sign` and embedded in the action tx; the app 
 active wallet and simulates it with `eth_call`. Only the ERC20→Permit2 approval is an on-chain tx, sized by the
 `a` toggle on the Uniswap page (exact by default, or unlimited; persisted as `approval_mode`, also applied to
 V2/V3 router approvals). Approvals and the action are packaged as consecutive-nonce steps in the tx dialog.
+On connect and on wallet activation, if the node reports `web3_clientVersion` "anvil…", `clearAnvilDelegation`
+(`commands.go`) removes an EIP-7702 delegation from the active wallet via `anvil_setCode` (local fork state only):
+anvil's public test accounts inherit mainnet sweeper delegations that make Permit2 reject their signatures.
+Never call it against a non-anvil node.
 
 ### RPC Timeouts
 Connect: 8s. Balance/token loads: 12s. Do not exceed these or remove them.
