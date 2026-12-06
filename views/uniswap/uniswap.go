@@ -485,6 +485,17 @@ func RenderLiquidity(width, height int, positions []helpers.LiquidityPosition, l
 			headerLine := boldStyle.Render(pair) +
 				"   " + valueStyle.Render(feePercent) +
 				"   " + mutedStyle.Render(idStr)
+			if pos.HasPoolState {
+				if pos.InRange {
+					headerLine += "   " + lipgloss.NewStyle().Foreground(styles.CAccent).Bold(true).Render("● In range")
+				} else {
+					side := "above range: 100% " + pos.Token1Symbol
+					if pos.CurrentTick < pos.TickLower {
+						side = "below range: 100% " + pos.Token0Symbol
+					}
+					headerLine += "   " + warnStyle.Render("○ Out of range") + mutedStyle.Render(" ("+side+")")
+				}
+			}
 
 			tok0Line := labelStyle.Render("Token0: ") + valueStyle.Render(pos.Token0Symbol) +
 				mutedStyle.Render("  "+pos.Token0.Hex())
@@ -514,17 +525,24 @@ func RenderLiquidity(width, height int, positions []helpers.LiquidityPosition, l
 				tok0Line + "\n" +
 				tok1Line + "\n" +
 				tickLine + "\n" +
-				rangeLine + "\n" +
-				liqLine + "\n" +
-				hooksLine
+				rangeLine + "\n"
+			if pos.HasPoolState {
+				content += labelStyle.Render("Price:  ") +
+					valueStyle.Render(liquidityFormatPrice(pos.CurrentPrice)) +
+					mutedStyle.Render(fmt.Sprintf("  %s/%s  (tick %d)", pos.Token1Symbol, pos.Token0Symbol, pos.CurrentTick)) + "\n"
+			}
+			content += liqLine + "\n" + hooksLine
 
-			if (pos.TokensOwed0 != nil && pos.TokensOwed0.Sign() > 0) ||
-				(pos.TokensOwed1 != nil && pos.TokensOwed1.Sign() > 0) {
+			if pos.HasPoolState {
 				f0 := liquidityFormatAmount(pos.TokensOwed0, pos.Token0Decimals)
 				f1 := liquidityFormatAmount(pos.TokensOwed1, pos.Token1Decimals)
-				feesLine := labelStyle.Render("Fees:   ") +
-					accentStyle.Render(f0+" "+pos.Token0Symbol+" / "+f1+" "+pos.Token1Symbol)
-				content += "\n" + feesLine
+				note := "  (uncollected)"
+				if (pos.Hooks != common.Address{}) {
+					note += " · hook pool, estimate"
+				}
+				content += "\n" + labelStyle.Render("Fees:   ") +
+					accentStyle.Render(f0+" "+pos.Token0Symbol+" / "+f1+" "+pos.Token1Symbol) +
+					mutedStyle.Render(note)
 			}
 
 			var card string

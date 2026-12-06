@@ -52,8 +52,12 @@ type LiquidityPosition struct {
 	TickLower      int32
 	TickUpper      int32
 	Liquidity      *big.Int
-	TokensOwed0    *big.Int // nil for V4 (different fee model)
-	TokensOwed1    *big.Int // nil for V4 (different fee model)
+	TokensOwed0    *big.Int // V4: uncollected fees in token0 (nil if pool state unread)
+	TokensOwed1    *big.Int // V4: uncollected fees in token1 (nil if pool state unread)
+	CurrentTick    int32    // pool's current tick (valid when HasPoolState)
+	CurrentPrice   float64  // token1 per token0 at CurrentTick, same orientation as Min/MaxPrice
+	InRange        bool     // TickLower <= CurrentTick < TickUpper
+	HasPoolState   bool     // slot0 and fee growth were read successfully
 	MinPrice       float64  // human-readable price of token0 in token1 at tickLower
 	MaxPrice       float64  // human-readable price of token0 in token1 at tickUpper
 }
@@ -87,6 +91,10 @@ func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]Liquidity
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("parse StateView ABI: %w", err)
 	}
+	poolViewABI, err := abi.JSON(strings.NewReader(poolManagerViewABI))
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("parse StateView pool ABI: %w", err)
+	}
 
 	diags := []string{fmt.Sprintf("balanceOf: %d NFT(s)", balance)}
 	tokenIds, enumDiags, enumErr := v4EnumerateOwnedTokenIds(ctx, client, posManager, ownerAddr, balance)
@@ -110,7 +118,8 @@ func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]Liquidity
 		// Fetch per-position liquidity from StateView.
 		poolId := v4ComputePoolId(pos.Token0, pos.Token1, pos.Hooks, pos.Fee, pos.TickSpacing)
 		posKey := v4ComputePositionKey(posManager, tokenId, pos.TickLower, pos.TickUpper)
-		pos.Liquidity = v4FetchPositionLiquidity(ctx, client, stateView, &stateViewABI, poolId, posKey)
+		var fgLast0, fgLast1 *big.Int
+		pos.Liquidity, fgLast0, fgLast1 = v4FetchPositionLiquidity(ctx, client, stateView, &stateViewABI, poolId, posKey)
 
 		if pos.Liquidity == nil || pos.Liquidity.Sign() == 0 {
 			diags = append(diags, fmt.Sprintf("tokenId %s: liquidity=0", tokenId))
@@ -139,6 +148,10 @@ func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]Liquidity
 
 		pos.MinPrice = V4TickToPrice(pos.TickLower, pos.Token0Decimals, pos.Token1Decimals)
 		pos.MaxPrice = V4TickToPrice(pos.TickUpper, pos.Token0Decimals, pos.Token1Decimals)
+
+		if err := v4FillPoolState(ctx, client, stateView, &poolViewABI, poolId, &pos, fgLast0, fgLast1); err != nil {
+			diags = append(diags, fmt.Sprintf("tokenId %s: pool state: %v", tokenId, err))
+		}
 
 		positions = append(positions, pos)
 	}
@@ -435,21 +448,67 @@ func v4ComputePositionKey(posManager common.Address, tokenId *big.Int, tickLower
 
 // v4FetchPositionLiquidity calls StateView.getPositionInfo(poolId, positionKey) and returns the liquidity.
 // Returns nil on any error so the caller can gracefully skip.
-func v4FetchPositionLiquidity(ctx context.Context, client *ethclient.Client, stateView common.Address, stateViewABI *abi.ABI, poolId, posKey common.Hash) *big.Int {
+func v4FetchPositionLiquidity(ctx context.Context, client *ethclient.Client, stateView common.Address, stateViewABI *abi.ABI, poolId, posKey common.Hash) (liquidity, feeGrowthInside0Last, feeGrowthInside1Last *big.Int) {
 	calldata, err := stateViewABI.Pack("getPositionInfo", poolId, posKey)
 	if err != nil {
-		return nil
+		return nil, nil, nil
 	}
 	raw, err := client.CallContract(ctx, ethereum.CallMsg{To: &stateView, Data: calldata}, nil)
 	if err != nil || len(raw) < 32 {
-		return nil
+		return nil, nil, nil
 	}
 	vals, err := stateViewABI.Unpack("getPositionInfo", raw)
-	if err != nil || len(vals) == 0 {
-		return nil
+	if err != nil || len(vals) < 3 {
+		return nil, nil, nil
 	}
-	liq, _ := vals[0].(*big.Int)
-	return liq
+	liquidity, _ = vals[0].(*big.Int)
+	feeGrowthInside0Last, _ = vals[1].(*big.Int)
+	feeGrowthInside1Last, _ = vals[2].(*big.Int)
+	return liquidity, feeGrowthInside0Last, feeGrowthInside1Last
+}
+
+var (
+	two256 = new(big.Int).Lsh(big.NewInt(1), 256)
+	two128 = new(big.Int).Lsh(big.NewInt(1), 128)
+)
+
+// v4FillPoolState reads the pool's current tick and the range's fee growth,
+// setting the position's current price, in-range flag and uncollected fees:
+// owed = ((feeGrowthInside − feeGrowthInsideLast) mod 2^256) × liquidity / 2^128,
+// the amount PositionManager pays out on collect. The subtraction wraps
+// because V4's fee-growth counters are uint256 and overflow by design.
+func v4FillPoolState(ctx context.Context, client *ethclient.Client, stateView common.Address, poolViewABI *abi.ABI, poolId common.Hash, pos *LiquidityPosition, fgLast0, fgLast1 *big.Int) error {
+	_, tick, _, _, _, err := v4GetSlot0(ctx, client, poolViewABI, stateView, poolId)
+	if err != nil {
+		return err
+	}
+	if pos.Liquidity == nil || fgLast0 == nil || fgLast1 == nil {
+		return fmt.Errorf("getPositionInfo unavailable")
+	}
+	calldata, err := poolViewABI.Pack("getFeeGrowthInside", poolId, big.NewInt(int64(pos.TickLower)), big.NewInt(int64(pos.TickUpper)))
+	if err != nil {
+		return fmt.Errorf("pack getFeeGrowthInside: %w", err)
+	}
+	raw, err := client.CallContract(ctx, ethereum.CallMsg{To: &stateView, Data: calldata}, nil)
+	if err != nil {
+		return fmt.Errorf("call getFeeGrowthInside: %w", err)
+	}
+	vals, err := poolViewABI.Unpack("getFeeGrowthInside", raw)
+	if err != nil || len(vals) < 2 {
+		return fmt.Errorf("unpack getFeeGrowthInside: %v", err)
+	}
+	owed := func(inside, last *big.Int) *big.Int {
+		d := new(big.Int).Sub(inside, last)
+		d.Mod(d, two256)
+		return d.Div(d.Mul(d, pos.Liquidity), two128)
+	}
+	pos.TokensOwed0 = owed(vals[0].(*big.Int), fgLast0)
+	pos.TokensOwed1 = owed(vals[1].(*big.Int), fgLast1)
+	pos.CurrentTick = tick
+	pos.CurrentPrice = V4TickToPrice(tick, pos.Token0Decimals, pos.Token1Decimals)
+	pos.InRange = pos.TickLower <= tick && tick < pos.TickUpper
+	pos.HasPoolState = true
+	return nil
 }
 
 // ---- Price helpers ----
