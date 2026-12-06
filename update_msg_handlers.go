@@ -129,6 +129,7 @@ func (m *model) handlePackageTransaction(msg packageTransactionMsg) (tea.Model, 
 	m.txSwapSummary = msg.txDisplay
 	m.txSteps = nil
 	m.txStepIdx = 0
+	m.txStepNote = ""
 	if len(msg.approvals) > 0 {
 		// Multi-step flow: each approval (nonces N, N+1, …) then the main tx.
 		for _, ap := range msg.approvals {
@@ -175,6 +176,9 @@ func (m *model) setTxViewportContent() {
 		st := m.txSteps[m.txStepIdx]
 		n := len(m.txSteps)
 		head := stepStyle.Render(fmt.Sprintf("Step %d of %d: %s", m.txStepIdx+1, n, st.label)) + "\n"
+		if m.txStepNote != "" {
+			head = lipgloss.NewStyle().Foreground(styles.CAccent).Bold(true).Render(m.txStepNote) + "\n" + head
+		}
 		if !st.isAction {
 			prefix = head + warnStyle.Render("Sign and broadcast this, and let it confirm, before the next step.") + "\n\n"
 			tbl = m.renderTxDataTable("Approve transaction (JSON):", st.json)

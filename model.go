@@ -397,6 +397,8 @@ type model struct {
 	pasteTxPollErr   string
 	pasteTxOnChainInfo *rpc.TxOnChainInfo
 	pasteTxChainID   *big.Int // captured at submit time, picks the Etherscan subdomain
+	pasteTxStepIdx   int      // index into txSteps the pasted tx matches (nonce + to), or -1
+	txStepNote       string   // "Step 1 confirmed — …" banner shown when returning to the next step
 
 	// Tx hash hit-test (clickable in the polling phase — opens Etherscan)
 	pasteTxHashLineY  int

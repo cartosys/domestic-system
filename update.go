@@ -287,6 +287,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, vpCmd
 		case "tab":
 			if len(m.txSteps) > 0 {
+				m.txStepNote = ""
 				m.showTxStep((m.txStepIdx + 1) % len(m.txSteps))
 			}
 			return m, vpCmd
@@ -302,6 +303,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.txCopiedMsg = ""
 			m.txSteps = nil
 			m.txStepIdx = 0
+			m.txStepNote = ""
 			// Refresh watched-token balances — this is the shared dismiss path
 			// for swaps, ETH sends, and Terra claims, any of which can have
 			// just changed the active wallet's on-chain balances.

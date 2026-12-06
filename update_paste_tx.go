@@ -148,6 +148,7 @@ func (m *model) openPasteSignedTxDialogWithHex(initial string) (tea.Model, tea.C
 	m.pasteTxPollErr = ""
 	m.pasteTxOnChainInfo = nil
 	m.pasteTxChainID = nil
+	m.pasteTxStepIdx = -1
 	m.pasteTxHashLineY, m.pasteTxHashLineX1, m.pasteTxHashLineX2 = 0, 0, 0
 	cmds = append(cmds, m.createPasteSignedTxForm(initial))
 
@@ -252,6 +253,7 @@ func (m *model) submitPasteTxIfValid() (tea.Model, tea.Cmd, bool) {
 		return m, nil, false
 	}
 	m.pasteTxChainID = decoded.ChainID
+	m.pasteTxStepIdx = m.matchTxStep(decoded)
 	m.pasteTxForm = nil
 	m.pasteTxPhase = pasteTxPhaseSending
 	m.logInfo("Broadcasting pasted signed transaction…")
@@ -343,7 +345,22 @@ func (m *model) handlePasteSignedTxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case pasteTxPhaseResult:
+		next, hasNext := m.pasteTxNextStep()
+		confirmedIdx, ok := m.pasteTxStepIdx, m.pasteTxOnChainInfo != nil && m.pasteTxOnChainInfo.Status == "Success"
 		_, closeCmd := m.closePasteSignedTxDialog() // "press any key to return"
+		if hasNext {
+			// Back to the multi-step dialog, on the step that comes next.
+			m.activeDialog = dialogTxResult
+			m.showTxStep(next)
+			m.txStepNote = fmt.Sprintf("✓ Step %d confirmed — now sign step %d of %d: %s", confirmedIdx+1, next+1, len(m.txSteps), m.txSteps[next].label)
+			m.setTxViewportContent()
+			m.logInfo(m.txStepNote)
+			return m, tea.Batch(closeCmd, m.loadSelectedWalletDetailsFresh(), animateQRTick())
+		}
+		if ok && confirmedIdx >= 0 && confirmedIdx == len(m.txSteps)-1 {
+			m.logSuccess(fmt.Sprintf("All %d steps confirmed", len(m.txSteps)))
+			m.txSteps, m.txStepIdx, m.txStepNote = nil, 0, ""
+		}
 		return m, tea.Batch(closeCmd, m.loadSelectedWalletDetailsFresh())
 	}
 	return m, nil
@@ -511,6 +528,10 @@ func (m *model) renderPasteTxResultPhase() string {
 	if to == "" {
 		to = "(contract creation)"
 	}
+	dismiss := "Press any key to return"
+	if next, ok := m.pasteTxNextStep(); ok {
+		dismiss = fmt.Sprintf("Press any key to continue to step %d of %d: %s", next+1, len(m.txSteps), m.txSteps[next].label)
+	}
 
 	rows := []string{
 		m.pasteTxDialogTitle("Transaction Confirmed"),
@@ -532,10 +553,32 @@ func (m *model) renderPasteTxResultPhase() string {
 		row("Effective Gas Price", info.EffectiveGasPrice, valueStyle),
 		row("Tx Index", fmt.Sprintf("%d", info.TransactionIndex), valueStyle),
 		"",
-		lipgloss.NewStyle().Foreground(styles.CSubtle).Align(lipgloss.Center).Width(pasteSignedTxDialogWidth-4).Render("Press any key to return"),
+		lipgloss.NewStyle().Foreground(styles.CSubtle).Align(lipgloss.Center).Width(pasteSignedTxDialogWidth-4).Render(dismiss),
 	)
 
 	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	dialog := styles.DialogBox.Width(pasteSignedTxDialogWidth).Render(content)
 	return styles.AppStyle.Render(lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, dialog))
+}
+
+// matchTxStep returns the index of the packaged multi-step tx the pasted
+// signed tx corresponds to (same nonce and recipient), or -1.
+func (m *model) matchTxStep(d rpc.DecodedSignedTx) int {
+	for i, st := range m.txSteps {
+		to, _, nonce, _, _, _, _, _, _, err := rpc.ParsePackagedTxJSON(st.json)
+		if err == nil && nonce == d.Nonce && strings.EqualFold(to.Hex(), d.To) {
+			return i
+		}
+	}
+	return -1
+}
+
+// pasteTxNextStep reports the step to return to after the pasted tx
+// confirmed successfully, when it was a step with more steps after it.
+func (m *model) pasteTxNextStep() (int, bool) {
+	info := m.pasteTxOnChainInfo
+	if info == nil || info.Status != "Success" || m.pasteTxStepIdx < 0 || m.pasteTxStepIdx+1 >= len(m.txSteps) {
+		return 0, false
+	}
+	return m.pasteTxStepIdx + 1, true
 }
