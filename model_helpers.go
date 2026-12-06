@@ -47,6 +47,32 @@ func buildTokenWatchlist() []rpc.WatchedToken {
 	return tokens
 }
 
+// saveConfig persists every config field from the model. Always save through
+// this: config.Save overwrites the whole file, so a partial Config drops
+// whatever it leaves out (it used to erase the watched-token list).
+func (m *model) saveConfig() {
+	mode := ""
+	if m.approvalUnlimited {
+		mode = "unlimited"
+	}
+	config.Save(m.configPath, config.Config{
+		RPCURLs:       m.rpcURLs,
+		Wallets:       m.accounts,
+		Logger:        m.logEnabled,
+		WatchedTokens: tokenWatchToConfigList(m.tokenWatch),
+		ApprovalMode:  mode,
+	})
+}
+
+// approveAmount sizes an ERC20 approval per the approval-mode toggle: the
+// exact amount by default, or MaxUint256 when unlimited.
+func approveAmount(amount *big.Int, unlimited bool) *big.Int {
+	if unlimited {
+		return new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+	}
+	return amount
+}
+
 // tokenWatchToConfigList converts the in-memory watchlist to its persisted form.
 func tokenWatchToConfigList(watch []rpc.WatchedToken) []config.WatchedToken {
 	out := make([]config.WatchedToken, len(watch))
@@ -138,6 +164,7 @@ func (m model) textInputActive() bool {
 		((m.settingsMode == "add" || m.settingsMode == "edit") && m.form != nil) ||
 		((m.tokenFormMode == "add" || m.tokenFormMode == "edit") && m.tokenForm != nil) ||
 		(m.activeDialog == dialogPasteSignedTx && m.pasteTxPhase == pasteTxPhaseForm && m.pasteTxForm != nil) ||
+		m.activeDialog == dialogPermit2Sign ||
 		m.activeDialog == dialogTerraClaim ||
 		m.activeDialog == dialogPoolPartyAmount ||
 		(m.activePage == config.PageUniswap && m.uniswapShowingPoolList && m.poolListSearch.Focused())

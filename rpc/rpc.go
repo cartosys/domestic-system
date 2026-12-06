@@ -232,32 +232,36 @@ const permit2AllowanceABI = `[{"inputs":[{"name":"user","type":"address"},{"name
 
 // Permit2Allowance reads Permit2's allowance(owner, token, spender), mirroring
 // ERC20Allowance's shape for the Universal Router's Permit2-based approval flow.
-func Permit2Allowance(ctx context.Context, client *Client, token, owner, spender common.Address) (amount *big.Int, expiration uint64, err error) {
+func Permit2Allowance(ctx context.Context, client *Client, token, owner, spender common.Address) (amount *big.Int, expiration, nonce uint64, err error) {
 	parsed, err := abi.JSON(strings.NewReader(permit2AllowanceABI))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	data, err := parsed.Pack("allowance", owner, token, spender)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	out, err := client.CallContract(ctx, ethereum.CallMsg{To: &Permit2Address, Data: data}, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	vals, err := parsed.Unpack("allowance", out)
-	if err != nil || len(vals) < 2 {
-		return nil, 0, fmt.Errorf("unpack Permit2 allowance: %w", err)
+	if err != nil || len(vals) < 3 {
+		return nil, 0, 0, fmt.Errorf("unpack Permit2 allowance: %w", err)
 	}
 	amount, _ = vals[0].(*big.Int)
 	expBig, _ := vals[1].(*big.Int)
+	nonceBig, _ := vals[2].(*big.Int)
 	if amount == nil {
 		amount = big.NewInt(0)
 	}
 	if expBig != nil {
 		expiration = expBig.Uint64()
 	}
-	return amount, expiration, nil
+	if nonceBig != nil {
+		nonce = nonceBig.Uint64()
+	}
+	return amount, expiration, nonce, nil
 }
 
 // erc20SymbolABI describes the standard ERC-20 symbol() view function, used to

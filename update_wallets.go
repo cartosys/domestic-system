@@ -317,7 +317,7 @@ func (m *model) confirmDeleteWalletYes() (tea.Model, tea.Cmd) {
 		m.highlightedAddress = ""
 		m.activeAddress = ""
 	}
-	config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+	m.saveConfig()
 	m.logWarn(fmt.Sprintf("Deleted wallet `%s`", helpers.ShortenAddr(deletedAddr)))
 	m.activeDialog = dialogNone
 	return m, m.loadSelectedWalletDetails()
@@ -474,7 +474,7 @@ func (m *model) handleWalletsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.activeAddress = newAddr
 				m.highlightedAddress = newAddr
 			}
-			config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+			m.saveConfig()
 			m.logSuccess(fmt.Sprintf("Updated wallet `%s`", helpers.ShortenAddr(newAddr)))
 			m.activeDialog = dialogNone
 			m.input.SetValue("")
@@ -631,7 +631,7 @@ func (m *model) handleWalletsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.nicknameInput.Blur()
 			m.focusedInput = 0
 			m.addError = ""
-			config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+			m.saveConfig()
 			if nickname != "" {
 				m.logSuccess(fmt.Sprintf("Added wallet `%s` with nickname `%s`", helpers.ShortenAddr(newAddr), nickname))
 			} else {
@@ -689,7 +689,7 @@ func (m *model) handleWalletsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			// Update active address to the newly activated wallet
 			m.activeAddress = m.accounts[m.selectedWallet].Address
-			config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+			m.saveConfig()
 			m.logInfo(fmt.Sprintf("Activated wallet `%s`", helpers.ShortenAddr(m.activeAddress)))
 
 			// If split view is enabled, refresh details for the newly activated wallet

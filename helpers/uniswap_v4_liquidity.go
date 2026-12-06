@@ -299,6 +299,7 @@ type V4MintParams struct {
 	Amount1Max       *big.Int
 	Owner            common.Address
 	InitSqrtPriceX96 *big.Int // non-nil → prepend initializePool (pool doesn't exist yet)
+	PermitCalldata   []byte   // non-nil → PositionManager.permit/permitBatch runs first
 }
 
 // BuildV4MintCalldata builds PositionManager.multicall([initializePool?,
@@ -334,6 +335,9 @@ func BuildV4MintCalldata(p V4MintParams, deadline *big.Int) ([]byte, error) {
 		return nil, fmt.Errorf("pack modifyLiquidities: %w", err)
 	}
 	calls := [][]byte{}
+	if p.PermitCalldata != nil {
+		calls = append(calls, p.PermitCalldata)
+	}
 	if p.InitSqrtPriceX96 != nil {
 		init, err := v4PosMgrABI.Pack("initializePool", p.Key.abiTuple(), p.InitSqrtPriceX96)
 		if err != nil {

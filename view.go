@@ -165,12 +165,8 @@ func (m *model) renderAccountListPopup() string {
 
 func (m *model) renderTxResultContent() string {
 	titleStr := "Transaction Ready To Sign (EIP-4527)"
-	if m.txApproveQRFrames != nil {
-		if !m.txSwapStep {
-			titleStr = "Step 1 of 2: Approve — Tab to switch steps"
-		} else {
-			titleStr = "Step 2 of 2: Swap — Tab to switch steps"
-		}
+	if len(m.txSteps) > 0 {
+		titleStr = fmt.Sprintf("Step %d of %d: %s — Tab to switch steps", m.txStepIdx+1, len(m.txSteps), m.txSteps[m.txStepIdx].label)
 	}
 	title := styles.TitleStyle.Render(titleStr)
 
@@ -493,6 +489,10 @@ func (m *model) renderActiveOverlay() string {
 		return m.renderScanTxPanel()
 	case dialogPasteSignedTx:
 		return m.renderPasteSignedTxPanel()
+	case dialogPermit2Sign:
+		if m.permitPrep != nil {
+			return m.renderPermit2SignPanel()
+		}
 	case dialogDeleteWallet:
 		return m.renderDeleteDialog()
 	case dialogDeleteRPC:
@@ -1040,7 +1040,7 @@ func (m *model) renderWalletsPage(headerPanel string) (pageContent, nav string) 
 
 func (m *model) renderUniswapPage(headerPanel string) (pageContent, nav string) {
 	tokens := m.buildTokenList()
-	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList, m.uniswapShowingCreatePool)
+	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList, m.uniswapShowingCreatePool, m.approvalUnlimited)
 
 	if m.uniswapShowingSelector {
 		c := uniswap.RenderTokenSelector(m.w, m.h-8, tokens, m.uniswapSelectorIdx, m.uniswapSelectorFor == 0)

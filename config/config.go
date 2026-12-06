@@ -12,6 +12,9 @@ type Config struct {
 	Wallets       []WalletEntry `json:"wallets"`
 	Logger        bool          `json:"logger"`
 	WatchedTokens []WatchedToken `json:"watched_tokens,omitempty"`
+	// ApprovalMode sizes ERC20 approvals: "" (default) approves the exact
+	// amount being worked with; "unlimited" approves MaxUint256 once.
+	ApprovalMode string `json:"approval_mode,omitempty"`
 }
 
 // WatchedToken represents a persisted ERC-20 token entry in the watchlist.

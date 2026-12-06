@@ -114,28 +114,22 @@ func (m *model) handlePackageTransaction(msg packageTransactionMsg) (tea.Model, 
 		return f
 	}
 
-	if msg.approveQRData != "" {
-		// Two-step flow: approve (nonce N) then swap (nonce N+1).
-		m.txApproveQRFrames = renderFrames(msg.approveQRData)
-		m.txApproveJSON = msg.approveJSON
-		m.txSwapQRFrames = renderFrames(msg.qrData)
-		m.txSwapJSON = msg.txJSON
-		m.txSwapSummary = msg.txDisplay
-		m.txSwapStep = false // start on step 1 (approve)
-		m.txQRFrames = m.txApproveQRFrames
-		m.txQRFrameIdx = 0
-		m.txResultHex = msg.approveJSON // Ctrl+C copies the active step's JSON
-		m.txResultEIP681 = msg.approveQRData
-		m.setTxViewportContent()
-		m.logSuccess(fmt.Sprintf("Packaged approve + swap (%s) — sign Step 1 first", msg.format))
+	m.txSwapSummary = msg.txDisplay
+	m.txSteps = nil
+	m.txStepIdx = 0
+	if len(msg.approvals) > 0 {
+		// Multi-step flow: each approval (nonces N, N+1, …) then the main tx.
+		for _, ap := range msg.approvals {
+			m.txSteps = append(m.txSteps, txStep{label: "Approve: " + ap.label, json: ap.json, qrData: ap.qrData, frames: renderFrames(ap.qrData)})
+		}
+		label := msg.actionLabel
+		if label == "" {
+			label = "Swap"
+		}
+		m.txSteps = append(m.txSteps, txStep{label: label, json: msg.txJSON, qrData: msg.qrData, frames: renderFrames(msg.qrData), isAction: true})
+		m.showTxStep(0)
+		m.logSuccess(fmt.Sprintf("Packaged %d approval(s) + %s (%s) — sign Step 1 first", len(msg.approvals), strings.ToLower(label), msg.format))
 	} else {
-		// Single-step flow.
-		m.txApproveQRFrames = nil
-		m.txApproveJSON = ""
-		m.txSwapQRFrames = nil
-		m.txSwapJSON = ""
-		m.txSwapSummary = msg.txDisplay
-		m.txSwapStep = false
 		m.txQRFrames = renderFrames(msg.qrData)
 		m.txQRFrameIdx = 0
 		m.txResultHex = msg.txJSON
@@ -146,6 +140,17 @@ func (m *model) handlePackageTransaction(msg packageTransactionMsg) (tea.Model, 
 	return m, animateQRTick()
 }
 
+// showTxStep makes step i of a multi-step tx result the active one.
+func (m *model) showTxStep(i int) {
+	m.txStepIdx = i
+	st := m.txSteps[i]
+	m.txQRFrames = st.frames
+	m.txQRFrameIdx = 0
+	m.txResultHex = st.json
+	m.txResultEIP681 = st.qrData
+	m.setTxViewportContent()
+}
+
 // setTxViewportContent rebuilds the scrollable text content for the tx result
 // dialog from current model state.
 func (m *model) setTxViewportContent() {
@@ -154,21 +159,19 @@ func (m *model) setTxViewportContent() {
 	stepStyle := lipgloss.NewStyle().Foreground(styles.CAccent2).Bold(true)
 
 	var prefix, tbl, suffix string
-	if m.txApproveQRFrames != nil {
-		if !m.txSwapStep {
-			prefix = stepStyle.Render("Step 1 of 2: Approve token spend") + "\n" +
-				warnStyle.Render("Sign and broadcast this transaction before the swap.") + "\n\n"
-			tbl = m.renderTxDataTable("Approve transaction (JSON):", m.txApproveJSON)
-			suffix = "\n\n" +
-				muteStyle.Render("Scan the animated QR • Ctrl+C to copy JSON • Tab → Step 2 • ESC to close")
+	if len(m.txSteps) > 0 {
+		st := m.txSteps[m.txStepIdx]
+		n := len(m.txSteps)
+		head := stepStyle.Render(fmt.Sprintf("Step %d of %d: %s", m.txStepIdx+1, n, st.label)) + "\n"
+		if !st.isAction {
+			prefix = head + warnStyle.Render("Sign and broadcast this, and let it confirm, before the next step.") + "\n\n"
+			tbl = m.renderTxDataTable("Approve transaction (JSON):", st.json)
 		} else {
-			prefix = stepStyle.Render("Step 2 of 2: Swap") + "\n" +
-				muteStyle.Render("Sign after the approve (Step 1) has confirmed on-chain.") + "\n\n" +
+			prefix = head + muteStyle.Render("Sign after the approval step(s) have confirmed on-chain.") + "\n\n" +
 				m.txSwapSummary + "\n\n"
-			tbl = m.renderTxDataTable("Swap transaction (JSON):", m.txSwapJSON)
-			suffix = "\n\n" +
-				muteStyle.Render("Scan the animated QR • Ctrl+C to copy JSON • Tab → Step 1 • ESC to close")
+			tbl = m.renderTxDataTable(st.label+" transaction (JSON):", st.json)
 		}
+		suffix = "\n\n" + muteStyle.Render("Scan the QR or run the cast mktx command • Ctrl+C to copy JSON • Tab → next step • Enter to scan/paste the signed tx • ESC to close")
 	} else {
 		prefix = m.txSwapSummary + "\n\n"
 		tbl = m.renderTxDataTable("Transaction data (JSON):", m.txResultHex)

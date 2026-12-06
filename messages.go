@@ -77,13 +77,30 @@ type detailsLoadedMsg struct {
 
 // packageTransactionMsg contains packaged transaction ready for QR display
 type packageTransactionMsg struct {
-	txDisplay    string
-	txJSON       string
-	qrData       string
-	format       string
-	approveQRData string // non-empty when an approve tx must be signed first
-	approveJSON  string
-	err          error
+	txDisplay   string
+	txJSON      string
+	qrData      string
+	format      string
+	approvals   []approvalTx // approve txs to sign and confirm first, in nonce order
+	actionLabel string       // step label for the main tx ("Swap" when empty)
+	err         error
+}
+
+// approvalTx is one packaged ERC20 approve step ahead of the main tx.
+type approvalTx struct {
+	label  string
+	qrData string
+	json   string
+}
+
+// v4PrepMsg is the result of checking what a V4 swap/mint needs before it can
+// be packaged: on-chain ERC20→Permit2 approvals, and/or a Permit2 signature.
+type v4PrepMsg struct {
+	action         v4Action
+	erc20Approvals []v4Spend
+	permit         *helpers.Permit2Request // nil when Permit2 allowances already cover the spend
+	permitJSON     string
+	err            error
 }
 
 // sendMaxPreviewMsg contains the estimated max-send amount for the send popup

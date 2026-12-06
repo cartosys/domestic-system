@@ -60,7 +60,18 @@ const (
 	dialogAddWallet                // add a new wallet (same popup as edit)
 	dialogSendTx                   // send transaction form
 	dialogDeleteToken              // watched token delete confirmation
+	dialogPermit2Sign              // paste a cast-signed Permit2 signature for a V4 swap/mint
 )
+
+// txStep is one transaction in a multi-step tx result: an ERC20 approval or
+// the main action, signed and confirmed in order (consecutive nonces).
+type txStep struct {
+	label    string
+	json     string
+	qrData   string
+	frames   []string
+	isAction bool
+}
 
 // pasteTxPhaseKind identifies which step of the paste-signed-transaction
 // flow is currently shown inside dialogPasteSignedTx.
@@ -166,6 +177,9 @@ type model struct {
 
 	// logger panel
 	logEnabled  bool
+	// approvalUnlimited sizes ERC20 approvals at MaxUint256 instead of the
+	// exact amount (toggled with "a" on the Uniswap page, persisted in config).
+	approvalUnlimited bool
 	logger      *log.Logger
 	logBuffer   *strings.Builder
 	logViewport viewport.Model
@@ -216,12 +230,15 @@ type model struct {
 	txQRViewport       viewport.Model
 	txQRFrames         []string // pre-rendered QR ASCII art for the active step
 	txQRFrameIdx       int      // index of the currently visible frame
-	txApproveQRFrames  []string // step-1 approve QR frames (nil when no approve needed)
-	txApproveJSON      string   // approve tx JSON for display
-	txSwapQRFrames     []string // step-2 swap QR frames (populated when approve is present)
-	txSwapJSON         string   // swap tx JSON for display
-	txSwapSummary      string   // human-readable swap summary for step-2 content
-	txSwapStep         bool     // false=showing approve (step 1), true=showing swap (step 2)
+	txSteps            []txStep // approvals then the main tx; nil for a single-step tx
+	txStepIdx          int      // active step in txSteps
+	txSwapSummary      string   // human-readable summary of the main tx
+
+	// Permit2 signature dialog (dialogPermit2Sign)
+	permitPrep *v4PrepMsg // the V4 action awaiting its signature
+	permitForm *huh.Form
+	permitErr  string
+	permitFile string // temp file holding the typed data for cast --from-file
 
 	// Uniswap swap state
 	uniswapFromTokenIdx    int    // index in available tokens
@@ -561,6 +578,7 @@ func newModel() model {
 		selectedRPCIdx:     0,
 		configPath:         configPath,
 		logEnabled:         cfg.Logger,
+		approvalUnlimited:  cfg.ApprovalMode == "unlimited",
 		logViewport:        vp,
 		v4EventsViewport:   v4vp,
 		poolListSearch:     poolSearch,

@@ -29,7 +29,7 @@ type TokenOption struct {
 // poolMonitorActive controls the color of the pool event monitor hotkey.
 // liquidityActive controls the color of the liquidity hotkey.
 // blockScanActive controls the color of the block scan hotkey.
-func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive, createPoolActive bool) string {
+func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive, createPoolActive, approvalUnlimited bool) string {
 	var pItem string
 	if poolMonitorActive {
 		pKey := lipgloss.NewStyle().Foreground(styles.CError).Bold(true).Render("p")
@@ -75,6 +75,11 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		cItem = styles.Key("c") + " create pool"
 	}
 
+	aItem := styles.Key("a") + " approvals: exact"
+	if approvalUnlimited {
+		aItem = styles.Key("a") + " approvals: " + lipgloss.NewStyle().Foreground(styles.CWarn).Render("unlimited")
+	}
+
 	left := strings.Join([]string{
 		styles.Key("↑/↓") + " navigate",
 		styles.Key("m") + " max",
@@ -84,6 +89,7 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		bItem,
 		oItem,
 		cItem,
+		aItem,
 	}, "   ")
 
 	return styles.NavStyle.Width(width).Render(left)
@@ -1247,4 +1253,48 @@ func RenderCreatePool(width int, v CreatePoolView) string {
 		out = styles.DialogBox.Render(strings.Join(rows, "\n"))
 	}
 	return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(out)
+}
+
+// Permit2SignView is the pre-formatted content of the Permit2 signature dialog.
+type Permit2SignView struct {
+	Action    string   // "Swap" or "Mint"
+	Spender   string   // contract the signature authorizes
+	Grants    []string // "1.5 AAVE" per token
+	Expires   string   // local HH:MM
+	Approvals []string // on-chain ERC20→Permit2 approvals also needed first
+	CastCmd   string
+	FormView  string
+	Err       string
+	Width     int
+}
+
+// RenderPermit2Sign renders the dialog that asks for a cast-signed Permit2
+// message authorizing exactly this action's token amounts.
+func RenderPermit2Sign(v Permit2SignView) string {
+	inner := v.Width - 6
+	muted := lipgloss.NewStyle().Foreground(styles.CMuted)
+	text := lipgloss.NewStyle().Foreground(styles.CText)
+	accent := lipgloss.NewStyle().Foreground(styles.CAccent2).Bold(true)
+	warn := lipgloss.NewStyle().Foreground(styles.CWarn)
+	wrap := lipgloss.NewStyle().Width(inner)
+
+	lines := []string{
+		accent.Render("✍  Sign Permit2 approval (off-chain)"),
+		"",
+		wrap.Render(text.Render("Authorizes the "+v.Spender+" to pull, for this "+strings.ToLower(v.Action)+" only: ") +
+			accent.Render(strings.Join(v.Grants, " + "))),
+		muted.Render("Expires " + v.Expires + " (30 min). No gas: the signature goes inside the transaction."),
+	}
+	if len(v.Approvals) > 0 {
+		lines = append(lines, "", wrap.Render(warn.Render("Also needed on-chain first (packaged as step 1): ")+text.Render(strings.Join(v.Approvals, ", "))))
+	}
+	lines = append(lines, "",
+		text.Bold(true).Render("Run this, then paste the signature below")+muted.Render("  (Ctrl+C copies it)"),
+		lipgloss.NewStyle().Foreground(styles.CAccent).Width(inner).Render(v.CastCmd),
+		"", v.FormView)
+	if v.Err != "" {
+		lines = append(lines, wrap.Render(lipgloss.NewStyle().Foreground(styles.CError).Render("✗ "+v.Err)))
+	}
+	lines = append(lines, "", muted.Render("Enter verify & package • Ctrl+C copy command • Esc cancel"))
+	return styles.DialogBox.Width(v.Width).Render(strings.Join(lines, "\n"))
 }

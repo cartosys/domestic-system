@@ -51,6 +51,7 @@ Tests in `rpc/rpc_test.go` and `helpers/uniswap_test.go` skip without `ETH_RPC_U
 | `helpers/uniswap_v3.go` | Uniswap V3 swap quote logic (QuoterV2 simulation) |
 | `helpers/uniswap_v4_quote.go` | Uniswap V4 swap quote logic (V4Quoter simulation) + V4 pool resolution |
 | `helpers/uniswap_v4_liquidity.go` | Uniswap V4 LP math (TickMath/LiquidityAmounts ports), PositionManager mint calldata, pool-existence check + starting-price reference for the Create Pool screen (`c` on the Uniswap page) |
+| `helpers/permit2.go` | Permit2 EIP-712 typed data (PermitSingle/PermitBatch), signature verification, and permit encoders for the Universal Router (`PERMIT2_PERMIT`) and PositionManager (`permit`/`permitBatch`) |
 | `helpers/uniswap_v4_listener.go` | Uniswap V4 event listener + on-demand pool reads (separate from quote logic) |
 | `helpers/ondo_tokens.go` | Vendored Ondo Global Markets token list (`go:embed`), all ~440 tokens |
 | `helpers/ondo_v4_pools.go` | Vendored Ondo Global Markets V4 pool discovery index (`go:embed`) |
@@ -105,11 +106,21 @@ watchlist and is not exposed in the UI; users add tokens by address, which is ve
 Do not bulk-add it to the default watchlist — most of the 400+ tokens have no liquidity, and every
 watched token adds to the 12s-bounded balance load.
 
+### Approvals (Uniswap V4)
+V4 swaps and New position mints go prepare → sign → finalize (`prepareV4Action` / `finalizeV4Action` in
+`commands.go`). The Permit2→spender allowance is an off-chain Permit2 signature (exact amount, 30-min expiry)
+made by the user with `cast wallet sign` and embedded in the action tx; the app only verifies it against the
+active wallet and simulates it with `eth_call`. Only the ERC20→Permit2 approval is an on-chain tx, sized by the
+`a` toggle on the Uniswap page (exact by default, or unlimited; persisted as `approval_mode`, also applied to
+V2/V3 router approvals). Approvals and the action are packaged as consecutive-nonce steps in the tx dialog.
+
 ### RPC Timeouts
 Connect: 8s. Balance/token loads: 12s. Do not exceed these or remove them.
 
 ### Config
 Load/save only through `config/config.go`. Config path: `~/.charm-wallet-config.json`.
+At runtime, save only via `m.saveConfig()` (model_helpers.go): `config.Save` overwrites the whole file,
+so a hand-built partial `config.Config{...}` silently erases watched tokens and the approval mode.
 `ETH_RPC_URL` env var is used as fallback when no RPC URLs are in config.
 
 ---

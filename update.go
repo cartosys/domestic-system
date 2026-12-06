@@ -99,6 +99,9 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.activeDialog == dialogPasteSignedTx {
 		return m.handlePasteSignedTxMsg(msg)
 	}
+	if m.activeDialog == dialogPermit2Sign && m.permitPrep != nil {
+		return m.handlePermit2SignMsg(msg)
+	}
 
 	if m.activePage == config.PageWallets && m.activeDialog == dialogSendTx && m.sendForm != nil {
 		return m.handleSendFormMsg(msg)
@@ -196,6 +199,8 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleUniswapQuote(msg)
 	case pairLookupResultMsg:
 		return m.handlePairLookupResult(msg)
+	case v4PrepMsg:
+		return m.handleV4Prep(msg)
 	case createPoolCheckMsg:
 		return m.handleCreatePoolCheck(msg)
 	case createPoolBalancesMsg:
@@ -279,18 +284,8 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, vpCmd
 		case "tab":
-			if m.txApproveQRFrames != nil {
-				m.txSwapStep = !m.txSwapStep
-				m.txQRFrameIdx = 0
-				if m.txSwapStep {
-					m.txQRFrames = m.txSwapQRFrames
-					m.txResultHex = m.txSwapJSON
-					m.txResultEIP681 = ""
-				} else {
-					m.txQRFrames = m.txApproveQRFrames
-					m.txResultHex = m.txApproveJSON
-				}
-				m.setTxViewportContent()
+			if len(m.txSteps) > 0 {
+				m.showTxStep((m.txStepIdx + 1) % len(m.txSteps))
 			}
 			return m, vpCmd
 		case "enter":
@@ -303,11 +298,8 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.txResultPackaging = false
 			m.txResultFormat = ""
 			m.txCopiedMsg = ""
-			m.txApproveQRFrames = nil
-			m.txApproveJSON = ""
-			m.txSwapQRFrames = nil
-			m.txSwapJSON = ""
-			m.txSwapStep = false
+			m.txSteps = nil
+			m.txStepIdx = 0
 			// Refresh watched-token balances — this is the shared dismiss path
 			// for swaps, ETH sends, and Terra claims, any of which can have
 			// just changed the active wallet's on-chain balances.
@@ -342,7 +334,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.activeAddress = selectedAddr
 				m.highlightedAddress = selectedAddr
 				m.selectedWallet = m.accountListSelectedIdx
-				config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+				m.saveConfig()
 				m.logSuccess(fmt.Sprintf("Activated account: %s", helpers.ShortenAddr(selectedAddr)))
 				m.activeDialog = dialogNone
 				return m, m.loadSelectedWalletDetailsFresh()
@@ -365,7 +357,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.logViewport.Width = m.w - 6
 				}
 				m.logReady = false
-				config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+				m.saveConfig()
 				return m, tea.Batch(initLogViewport(), m.logSpinner.Start())
 			}
 			if m.logBuffer != nil {
@@ -373,7 +365,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.logger = nil
 			m.logReady = false
-			config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+			m.saveConfig()
 			return m, nil
 
 		case "i", "I":
@@ -689,7 +681,7 @@ func (m *model) handleMouseLeft(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 							m.activeAddress = area.Address
 							m.highlightedAddress = area.Address
 							m.selectedWallet = i
-							config.Save(m.configPath, config.Config{RPCURLs: m.rpcURLs, Wallets: m.accounts, Logger: m.logEnabled})
+							m.saveConfig()
 							m.logSuccess(fmt.Sprintf("Activated account: %s", helpers.ShortenAddr(area.Address)))
 							if m.activeDialog == dialogAccountList {
 								m.activeDialog = dialogNone

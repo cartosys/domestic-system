@@ -4,14 +4,18 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm-wallet-tui/config"
 	"charm-wallet-tui/helpers"
 	"charm-wallet-tui/views/uniswap"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -331,6 +335,10 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c", "C":
 		return m.openCreatePool()
 
+	case "a", "A":
+		m.toggleApprovalMode()
+		return m, nil
+
 	case "o", "O":
 		m.uniswapShowingPoolList = true
 		m.poolListPager.query = m.poolListSearch.Value()
@@ -452,12 +460,33 @@ func (m *model) executeUniswapSwap() (tea.Model, tea.Cmd) {
 	m.txResultError = ""
 	m.txResultFormat = "EIP-4527"
 	if m.uniswapQuote.IsV4 {
-		return m, packageSwapTransactionV4(m.ethClient, m.activeAddress, fromToken, toToken, m.uniswapLastV4Key, m.uniswapFromAmount, amountOutMin, m.rpcURL, m.chainID())
+		amountIn, ok := parseUnits(m.uniswapFromAmount, fromToken.Decimals)
+		if !ok || amountIn.Sign() == 0 {
+			m.txResultPackaging = false
+			m.txResultError = "invalid swap amount " + m.uniswapFromAmount
+			return m, nil
+		}
+		key := m.uniswapLastV4Key
+		a := v4Action{label: "Swap", from: common.HexToAddress(m.activeAddress), rpcURL: m.rpcURL, chainID: m.chainID(),
+			unlimited: m.approvalUnlimited, spender: helpers.UniswapAddressesForChain(m.chainID()).UniversalRouter,
+			value: big.NewInt(0), swapFrom: fromToken, swapTo: toToken, swapKey: key, swapAmountIn: amountIn, swapAmountOutMin: amountOutMin}
+		if fromToken.IsETH {
+			a.value = amountIn
+		} else {
+			a.spends = []v4Spend{{tok: fromToken, amount: amountIn}}
+		}
+		hookNote := ""
+		if key.Hooks != (common.Address{}) {
+			hookNote = fmt.Sprintf("\nHook: %s (pool may enforce KYC/allowlist checks)", key.Hooks.Hex())
+		}
+		a.summary = fmt.Sprintf("Uniswap V4 Swap (%.2f%%): %s %s → %s (min %s)%s",
+			float64(key.Fee)/10000.0, m.uniswapFromAmount, fromToken.Symbol, toToken.Symbol, minHuman, hookNote)
+		return m, prepareV4Action(m.ethClient, a)
 	}
 	if m.uniswapQuote.IsV3 {
-		return m, packageSwapTransactionV3(m.ethClient, m.activeAddress, fromToken, toToken, m.uniswapLastFee, m.uniswapFromAmount, amountOutMin, m.rpcURL, m.chainID())
+		return m, packageSwapTransactionV3(m.ethClient, m.activeAddress, fromToken, toToken, m.uniswapLastFee, m.uniswapFromAmount, amountOutMin, m.rpcURL, m.chainID(), m.approvalUnlimited)
 	}
-	return m, packageSwapTransaction(m.ethClient, m.activeAddress, fromToken, toToken, m.uniswapFromAmount, amountOutMin, m.rpcURL, m.chainID())
+	return m, packageSwapTransaction(m.ethClient, m.activeAddress, fromToken, toToken, m.uniswapFromAmount, amountOutMin, m.rpcURL, m.chainID(), m.approvalUnlimited)
 }
 
 // handlePoolListKey handles keys while the Pool List sub-view is shown. With the search
@@ -706,6 +735,9 @@ func (m *model) handleCreatePoolKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.uniswapShowingCreatePool = false
 		return m, nil
+	case "a", "A":
+		m.toggleApprovalMode()
+		return m, nil
 	case "tab", "down":
 		m.moveCreatePoolFocus(1)
 		return m, nil
@@ -853,7 +885,19 @@ func (m *model) reviewCreatePool() (tea.Model, tea.Cmd) {
 	m.txResultHex = ""
 	m.txResultError = ""
 	m.txResultFormat = "EIP-4527"
-	return m, packageV4MintTransaction(m.ethClient, m.activeAddress, cp.token0, cp.token1, p, summary, m.rpcURL, m.chainID())
+	a := v4Action{label: "Mint", from: common.HexToAddress(m.activeAddress), rpcURL: m.rpcURL, chainID: m.chainID(),
+		unlimited: m.approvalUnlimited, spender: helpers.UniswapAddressesForChain(m.chainID()).V4PositionManager,
+		value: big.NewInt(0), mint: p, summary: summary}
+	for _, side := range []v4Spend{{tok: cp.token0, amount: max0}, {tok: cp.token1, amount: max1}} {
+		switch {
+		case side.amount.Sign() == 0:
+		case side.tok.IsETH:
+			a.value = side.amount
+		default:
+			a.spends = append(a.spends, side)
+		}
+	}
+	return m, prepareV4Action(m.ethClient, a)
 }
 
 // cycleDir maps left/right/enter/space to a cycle direction for toggle fields.
@@ -904,4 +948,171 @@ func formatPriceInput(p float64) string {
 		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
 	}
 	return s
+}
+
+// toggleApprovalMode flips ERC20 approval sizing between the exact amount and
+// unlimited, and persists the choice.
+func (m *model) toggleApprovalMode() {
+	m.approvalUnlimited = !m.approvalUnlimited
+	m.saveConfig()
+	if m.approvalUnlimited {
+		m.logWarn("ERC20 approvals: unlimited (MaxUint256, one-time per token and spender)")
+	} else {
+		m.logInfo("ERC20 approvals: exact amount per action")
+	}
+}
+
+// ---- Permit2 signature dialog (dialogPermit2Sign) ----
+
+// tempPermit2Signature binds the huh signature input. Package-level, per the
+// form convention (avoids pointer-to-copy bugs with the model struct).
+var tempPermit2Signature string
+
+// handleV4Prep routes a prepared V4 action: straight to packaging when
+// existing Permit2 allowances cover it, otherwise to the signature dialog.
+func (m *model) handleV4Prep(msg v4PrepMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.txResultPackaging = false
+		m.txResultError = msg.err.Error()
+		m.logError("Approval check failed: " + msg.err.Error())
+		return m, nil
+	}
+	if msg.permit == nil {
+		m.logInfo("Permit2 allowance already covers this — no signature needed")
+		return m, finalizeV4Action(m.ethClient, msg, nil)
+	}
+	// The typed data goes in a private temp file so the cast command stays
+	// short enough to copy out of the terminal.
+	f, err := os.CreateTemp("", "domestic-permit2-*.json")
+	if err == nil {
+		_, err = f.WriteString(msg.permitJSON)
+		f.Close()
+	}
+	if err != nil {
+		m.txResultPackaging = false
+		m.txResultError = "write Permit2 typed data: " + err.Error()
+		return m, nil
+	}
+	m.permitFile = f.Name()
+	m.permitPrep = &msg
+	m.permitErr = ""
+	m.txResultPackaging = false
+	m.activeDialog = dialogPermit2Sign
+	m.logInfo("Permit2 signature needed — run the cast command shown, then paste the signature")
+	return m, m.createPermit2SignForm()
+}
+
+func (m *model) createPermit2SignForm() tea.Cmd {
+	tempPermit2Signature = ""
+	m.permitForm = huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Signature from cast").
+			Placeholder("0x… (65 bytes)").
+			Value(&tempPermit2Signature),
+	)).WithWidth(76).WithTheme(huh.ThemeCatppuccin())
+	return m.permitForm.Init()
+}
+
+// permit2CastCommand is the command that signs the pending permit.
+func (m *model) permit2CastCommand() string {
+	return "cast wallet sign --interactive --data --from-file " + m.permitFile
+}
+
+// clearPermit2 drops the pending permit and removes its temp file.
+func (m *model) clearPermit2() {
+	if m.permitFile != "" {
+		os.Remove(m.permitFile)
+	}
+	m.permitPrep, m.permitForm, m.permitFile = nil, nil, ""
+}
+
+func (m *model) handlePermit2SignMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "esc":
+			m.activeDialog = dialogNone
+			m.clearPermit2()
+			m.logInfo("Permit2 signature cancelled — nothing packaged")
+			return m, nil
+		case "ctrl+c":
+			m.logInfo("Copied the cast wallet sign command")
+			return m, copyToClipboard(m.permit2CastCommand())
+		case "enter":
+			return m.submitPermit2Signature()
+		}
+	}
+	if m.permitForm == nil {
+		return m, nil
+	}
+	f, cmd := m.permitForm.Update(msg)
+	if ff, ok := f.(*huh.Form); ok {
+		m.permitForm = ff
+	}
+	return m, cmd
+}
+
+// submitPermit2Signature checks the pasted signature was made by the active
+// wallet over exactly this permit, then packages the action with it.
+func (m *model) submitPermit2Signature() (tea.Model, tea.Cmd) {
+	prep := m.permitPrep
+	sig, err := helpers.ParsePermit2Signature(tempPermit2Signature)
+	if err == nil {
+		err = prep.permit.VerifyPermit2Signature(sig, prep.action.from)
+	}
+	if err != nil {
+		m.permitErr = err.Error()
+		m.logError("Permit2 signature rejected: " + err.Error())
+		return m, nil
+	}
+	if time.Now().Unix() >= prep.permit.SigDeadline.Int64() {
+		m.permitErr = "this permit has expired — press Esc and start again"
+		return m, nil
+	}
+	m.logSuccess("Permit2 signature verified for " + helpers.ShortenAddr(prep.action.from.Hex()))
+	m.clearPermit2()
+	m.activeDialog = dialogTxResult
+	m.txResultPackaging = true
+	m.txResultError = ""
+	return m, finalizeV4Action(m.ethClient, *prep, sig)
+}
+
+// renderPermit2SignPanel renders dialogPermit2Sign.
+func (m *model) renderPermit2SignPanel() string {
+	prep := m.permitPrep
+	a := prep.action
+	spender := "PositionManager"
+	if a.label == "Swap" {
+		spender = "Universal Router"
+	}
+	var grants []string
+	for _, d := range prep.permit.Details {
+		for _, sp := range a.spends {
+			if sp.tok.Address == d.Token {
+				grants = append(grants, formatUnits(d.Amount, sp.tok.Decimals)+" "+sp.tok.Symbol)
+			}
+		}
+	}
+	var approvals []string
+	for _, sp := range prep.erc20Approvals {
+		amt := formatUnits(approveAmount(sp.amount, a.unlimited), sp.tok.Decimals)
+		if a.unlimited {
+			amt = "unlimited"
+		}
+		approvals = append(approvals, sp.tok.Symbol+".approve(Permit2, "+amt+")")
+	}
+	formView := ""
+	if m.permitForm != nil {
+		formView = m.permitForm.View()
+	}
+	return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, uniswap.RenderPermit2Sign(uniswap.Permit2SignView{
+		Action:    a.label,
+		Spender:   spender + " " + helpers.ShortenAddr(a.spender.Hex()),
+		Grants:    grants,
+		Expires:   time.Unix(prep.permit.SigDeadline.Int64(), 0).Format("15:04"),
+		Approvals: approvals,
+		CastCmd:   m.permit2CastCommand(),
+		FormView:  formView,
+		Err:       m.permitErr,
+		Width:     helpers.Min(84, m.w-4),
+	}))
 }
