@@ -185,49 +185,67 @@ func v4EnumerateOwnedTokenIds(ctx context.Context, client *ethclient.Client, pos
 	if err != nil {
 		return nil, diags, fmt.Errorf("get block header: %w", err)
 	}
-	fromBlock := new(big.Int).Sub(header.Number, big.NewInt(2_000_000))
-	if fromBlock.Sign() < 0 {
-		fromBlock = big.NewInt(0)
+	// Scan newest → oldest in windows (providers cap eth_getLogs ranges,
+	// e.g. 100k blocks), stopping once every owned NFT is found. A window
+	// the provider rejects is halved and retried. Total span stays bounded.
+	const scanSpan, maxWindow, minWindow = 2_000_000, 100_000, 1_000
+	head := header.Number.Uint64()
+	floor := uint64(0)
+	if head > scanSpan {
+		floor = head - scanSpan
 	}
-	diags = append(diags, fmt.Sprintf("Transfer-log scan from block %s", fromBlock))
-
-	query := ethereum.FilterQuery{
-		FromBlock: fromBlock,
-		Addresses: []common.Address{posManager},
-		Topics: [][]common.Hash{
-			{transferSig},
-			nil,          // from: any
-			{ownerTopic}, // to: owner
-		},
-	}
-	logs, err := client.FilterLogs(ctx, query)
-	if err != nil {
-		return nil, diags, fmt.Errorf("FilterLogs: %w", err)
-	}
-	diags = append(diags, fmt.Sprintf("Transfer-log: %d inbound transfer event(s) found", len(logs)))
+	want := int(count)
+	diags = append(diags, fmt.Sprintf("Transfer-log scan blocks %d…%d, newest first", floor, head))
 
 	seen := make(map[string]bool)
-	ids := make([]*big.Int, 0, expectedCount)
-	for _, l := range logs {
-		if len(l.Topics) < 4 {
-			continue
+	ids := make([]*big.Int, 0, want)
+	window := uint64(maxWindow)
+	to := head
+	for len(ids) < want && to >= floor {
+		from := floor
+		if to-floor >= window {
+			from = to - window + 1
 		}
-		tokenId := new(big.Int).SetBytes(l.Topics[3].Bytes())
-		key := tokenId.String()
-		if seen[key] {
-			continue
+		logs, err := client.FilterLogs(ctx, ethereum.FilterQuery{
+			FromBlock: new(big.Int).SetUint64(from),
+			ToBlock:   new(big.Int).SetUint64(to),
+			Addresses: []common.Address{posManager},
+			Topics:    [][]common.Hash{{transferSig}, nil, {ownerTopic}},
+		})
+		if err != nil {
+			if window > minWindow {
+				window /= 2
+				diags = append(diags, fmt.Sprintf("Transfer-log %d…%d: %v — retrying with %d-block windows", from, to, err, window))
+				continue
+			}
+			return ids, diags, fmt.Errorf("FilterLogs %d…%d: %w", from, to, err)
 		}
-		seen[key] = true
-		currentOwner := v4OwnerOf(ctx, client, posManager, tokenId)
-		if currentOwner == owner {
-			diags = append(diags, fmt.Sprintf("Transfer-log: tokenId=%s confirmed owned", tokenId))
-			ids = append(ids, tokenId)
-		} else {
-			diags = append(diags, fmt.Sprintf("Transfer-log: tokenId=%s no longer owned (ownerOf=%s)", tokenId, currentOwner.Hex()[:10]))
+		for i := len(logs) - 1; i >= 0 && len(ids) < want; i-- { // newest first
+			l := logs[i]
+			if len(l.Topics) < 4 {
+				continue
+			}
+			tokenId := new(big.Int).SetBytes(l.Topics[3].Bytes())
+			key := tokenId.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			currentOwner := v4OwnerOf(ctx, client, posManager, tokenId)
+			if currentOwner == owner {
+				diags = append(diags, fmt.Sprintf("Transfer-log: tokenId=%s confirmed owned (block %d)", tokenId, l.BlockNumber))
+				ids = append(ids, tokenId)
+			} else {
+				diags = append(diags, fmt.Sprintf("Transfer-log: tokenId=%s no longer owned (ownerOf=%s)", tokenId, currentOwner.Hex()[:10]))
+			}
 		}
-		if uint64(len(ids)) >= 50 {
+		if from == floor {
 			break
 		}
+		to = from - 1
+	}
+	if len(ids) < want {
+		diags = append(diags, fmt.Sprintf("Transfer-log: found %d of %d owned NFT(s) within the last %d blocks", len(ids), want, scanSpan))
 	}
 	return ids, diags, nil
 }
@@ -302,9 +320,10 @@ func v4FetchPosition(ctx context.Context, client *ethclient.Client, posManager c
 	var pos LiquidityPosition
 	pos.TokenID = tokenId
 
-	// selector: positions(uint256) = 0x99fbab88
+	// selector: getPoolAndPositionInfo(uint256) = 0x7ba03aad
+	// (V4 PositionManager; positions(uint256) is the V3 manager's and reverts here)
 	data := make([]byte, 36)
-	copy(data[:4], []byte{0x99, 0xfb, 0xab, 0x88})
+	copy(data[:4], []byte{0x7b, 0xa0, 0x3a, 0xad})
 	idBytes := tokenId.Bytes()
 	copy(data[36-len(idBytes):36], idBytes)
 
@@ -317,19 +336,20 @@ func v4FetchPosition(ctx context.Context, client *ethclient.Client, posManager c
 		return pos, err
 	}
 	if len(result) < 192 {
-		return pos, fmt.Errorf("short positions response: %d bytes", len(result))
+		return pos, fmt.Errorf("short getPoolAndPositionInfo response: %d bytes", len(result))
 	}
 
-	// PositionInfo bytes32: tickLower in first 3 bytes, tickUpper in bytes 3–5.
-	posInfo := result[0:32]
-	pos.TickLower = v4DecodeInt24Packed(posInfo[0:3])
-	pos.TickUpper = v4DecodeInt24Packed(posInfo[3:6])
+	pos.Token0 = common.BytesToAddress(result[0:32])                // PoolKey.currency0
+	pos.Token1 = common.BytesToAddress(result[32:64])               // PoolKey.currency1
+	pos.Fee = uint32(new(big.Int).SetBytes(result[64:96]).Uint64()) // PoolKey.fee
+	pos.TickSpacing = v4DecodeInt24Slot(result[96:128])             // PoolKey.tickSpacing
+	pos.Hooks = common.BytesToAddress(result[128:160])              // PoolKey.hooks
 
-	pos.Token0 = common.BytesToAddress(result[32:64])   // PoolKey.currency0
-	pos.Token1 = common.BytesToAddress(result[64:96])   // PoolKey.currency1
-	pos.Fee = uint32(new(big.Int).SetBytes(result[96:128]).Uint64())  // PoolKey.fee
-	pos.TickSpacing = v4DecodeInt24Slot(result[128:160])              // PoolKey.tickSpacing
-	pos.Hooks = common.BytesToAddress(result[160:192])                // PoolKey.hooks
+	// PositionInfo (uint256), big-endian: poolId bytes25 | tickUpper int24 |
+	// tickLower int24 | hasSubscriber uint8.
+	posInfo := result[160:192]
+	pos.TickUpper = v4DecodeInt24Packed(posInfo[25:28])
+	pos.TickLower = v4DecodeInt24Packed(posInfo[28:31])
 
 	return pos, nil
 }
