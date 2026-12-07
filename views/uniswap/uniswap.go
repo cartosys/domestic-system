@@ -569,7 +569,7 @@ func RenderLiquidity(width, height int, positions []helpers.LiquidityPosition, l
 		Foreground(styles.CMuted).
 		Width(containerWidth).
 		Align(lipgloss.Center).
-		Render("↑/↓ navigate   Esc back to swap")
+		Render("↑/↓ navigate   r remove position   Esc back to swap")
 
 	content := lipgloss.JoinVertical(
 		lipgloss.Center,

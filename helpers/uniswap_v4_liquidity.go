@@ -37,7 +37,9 @@ var V4FeeTiers = []V4FeeTier{
 // V4 PositionManager action codes (v4-periphery src/libraries/Actions.sol).
 const (
 	v4ActionMintPosition byte = 0x02
+	v4ActionBurnPosition byte = 0x03
 	v4ActionSettlePair   byte = 0x0d
+	v4ActionTakePair     byte = 0x11
 	v4ActionSweep        byte = 0x14
 )
 
@@ -286,7 +288,13 @@ var (
 		{Type: mustType("bytes", nil)},
 	}
 	twoAddrArgs = abi.Arguments{{Type: mustType("address", nil)}, {Type: mustType("address", nil)}}
-	unlockArgs  = abi.Arguments{{Type: mustType("bytes", nil)}, {Type: mustType("bytes[]", nil)}}
+	burnArgs    = abi.Arguments{
+		{Type: mustType("uint256", nil)},
+		{Type: mustType("uint128", nil)}, {Type: mustType("uint128", nil)},
+		{Type: mustType("bytes", nil)},
+	}
+	threeAddrArgs = abi.Arguments{{Type: mustType("address", nil)}, {Type: mustType("address", nil)}, {Type: mustType("address", nil)}}
+	unlockArgs    = abi.Arguments{{Type: mustType("bytes", nil)}, {Type: mustType("bytes[]", nil)}}
 )
 
 // V4MintParams describes one MINT_POSITION on the PositionManager.
@@ -347,6 +355,26 @@ func BuildV4MintCalldata(p V4MintParams, deadline *big.Int) ([]byte, error) {
 	}
 	calls = append(calls, modify)
 	return v4PosMgrABI.Pack("multicall", calls)
+}
+
+// BuildV4BurnCalldata builds PositionManager.modifyLiquidities(BURN_POSITION,
+// TAKE_PAIR): removes all of tokenID's liquidity plus its fees, burns the NFT,
+// and pays both currencies to recipient. The mins apply to the principal only
+// (PositionManager._burn checks liquidityDelta minus fees).
+func BuildV4BurnCalldata(tokenID, amount0Min, amount1Min *big.Int, key V4PoolKey, recipient common.Address, deadline *big.Int) ([]byte, error) {
+	burn, err := burnArgs.Pack(tokenID, amount0Min, amount1Min, []byte{})
+	if err != nil {
+		return nil, fmt.Errorf("pack burn params: %w", err)
+	}
+	take, err := threeAddrArgs.Pack(key.Currency0, key.Currency1, recipient)
+	if err != nil {
+		return nil, fmt.Errorf("pack take params: %w", err)
+	}
+	unlock, err := unlockArgs.Pack([]byte{v4ActionBurnPosition, v4ActionTakePair}, [][]byte{burn, take})
+	if err != nil {
+		return nil, fmt.Errorf("pack unlock data: %w", err)
+	}
+	return v4PosMgrABI.Pack("modifyLiquidities", unlock, deadline)
 }
 
 // V4PoolState is the on-chain state the Create Pool screen needs for one key.

@@ -74,6 +74,37 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.liquidityFocusedIdx++
 			}
 			return m, nil
+		case "c", "C", "o", "O":
+			// Nav hotkeys that open another view: leave this one and act as on the swap page.
+			m.uniswapShowingLiquidity = false
+			return m.handleUniswapKey(msg)
+		case "a", "A", "v", "V", "p", "P", "b", "B":
+			// Nav hotkeys that only toggle a setting or background task: stay on this view.
+			m.uniswapShowingLiquidity = false
+			_, cmd := m.handleUniswapKey(msg)
+			m.uniswapShowingLiquidity = true
+			return m, cmd
+		case "r", "R":
+			if m.liquidityFocusedIdx < 0 || m.liquidityFocusedIdx >= len(m.liquidityPositions) {
+				m.logWarn("No position selected to remove")
+				return m, nil
+			}
+			pos := m.liquidityPositions[m.liquidityFocusedIdx]
+			if pos.Stub || pos.Liquidity == nil {
+				m.logWarn(fmt.Sprintf("Position #%s could not be read; cannot remove it", pos.TokenID))
+				return m, nil
+			}
+			if m.activeAddress == "" {
+				m.logWarn("No active wallet")
+				return m, nil
+			}
+			m.logInfo(fmt.Sprintf("Packaging removal of position #%s (%s/%s)", pos.TokenID, pos.Token0Symbol, pos.Token1Symbol))
+			m.activeDialog = dialogTxResult
+			m.txResultPackaging = true
+			m.txResultHex = ""
+			m.txResultError = ""
+			m.txResultFormat = "EIP-4527"
+			return m, packageRemoveLiquidity(m.rpcURL, m.chainID(), common.HexToAddress(m.activeAddress), pos)
 		case "l":
 			m.logEnabled = !m.logEnabled
 			return m, nil

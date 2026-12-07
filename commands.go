@@ -756,6 +756,55 @@ func finalizeV4Action(client *rpc.Client, prep v4PrepMsg, sig []byte) tea.Cmd {
 	}
 }
 
+// packageRemoveLiquidity packages one PositionManager tx that removes all of
+// pos's liquidity plus its uncollected fees, burns the NFT and pays both
+// currencies to from. Mins are the principal at the current price −0.5%.
+func packageRemoveLiquidity(rpcURL string, chainID *big.Int, from common.Address, pos helpers.LiquidityPosition) tea.Cmd {
+	return func() tea.Msg {
+		key := helpers.V4PoolKey{Currency0: pos.Token0, Currency1: pos.Token1, Fee: pos.Fee, TickSpacing: pos.TickSpacing, Hooks: pos.Hooks}
+		st, err := helpers.CheckV4Pool(rpcURL, key)
+		if err != nil {
+			return packageTransactionMsg{err: fmt.Errorf("read pool price: %w", err)}
+		}
+		if !st.Exists {
+			return packageTransactionMsg{err: fmt.Errorf("pool for position #%s is not initialized", pos.TokenID)}
+		}
+		amt0, amt1 := helpers.AmountsForLiquidity(st.SqrtPriceX96,
+			helpers.SqrtPriceAtTick(pos.TickLower), helpers.SqrtPriceAtTick(pos.TickUpper), pos.Liquidity)
+		min := func(x *big.Int) *big.Int {
+			return new(big.Int).Div(new(big.Int).Mul(x, big.NewInt(995)), big.NewInt(1000))
+		}
+		deadline := time.Now().Add(20 * time.Minute).Unix()
+		calldata, err := helpers.BuildV4BurnCalldata(pos.TokenID, min(amt0), min(amt1), key, from, big.NewInt(deadline))
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		posMgr := helpers.UniswapAddressesForChain(chainID).V4PositionManager
+		tp, err := rpc.FetchTxParams(rpcURL, from)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		gas, err := rpc.EstimateGasWithBuffer(rpcURL, from, posMgr, big.NewInt(0), calldata)
+		if err != nil {
+			return packageTransactionMsg{err: fmt.Errorf("remove liquidity simulation failed: %w", err)}
+		}
+		qr, js, err := rpc.BuildUnsignedTxEIP4527(from, posMgr, big.NewInt(0), gas, calldata, tp.Nonce, tp.Tip, tp.MaxFee, tp.ChainID)
+		if err != nil {
+			return packageTransactionMsg{err: err}
+		}
+		s0, s1 := pos.Token0Symbol, pos.Token1Symbol
+		summary := fmt.Sprintf("Uniswap V4 Remove liquidity — position #%s (%s/%s %.2f%%)\nWithdraw ≈ %s %s + %s %s (min −0.5%%)",
+			pos.TokenID, s0, s1, float64(pos.Fee)/10000,
+			formatUnits(amt0, pos.Token0Decimals), s0, formatUnits(amt1, pos.Token1Decimals), s1)
+		if pos.HasPoolState {
+			summary += fmt.Sprintf("\nPlus uncollected fees ≈ %s %s + %s %s",
+				formatUnits(pos.TokensOwed0, pos.Token0Decimals), s0, formatUnits(pos.TokensOwed1, pos.Token1Decimals), s1)
+		}
+		summary += "\nBurns the position NFT. Recipient: " + from.Hex()
+		return packageTransactionMsg{txDisplay: summary, txJSON: js, qrData: qr, format: "EIP-4527", actionLabel: "Remove liquidity"}
+	}
+}
+
 // checkCreatePool reads whether the V4 pool for key is initialized and, when
 // it isn't, suggests a starting price from the deepest existing pool of the
 // same pair (helpers.V4ReferencePrice).

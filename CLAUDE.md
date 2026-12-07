@@ -117,6 +117,9 @@ On connect and on wallet activation, if the node reports `web3_clientVersion` "a
 (`commands.go`) removes an EIP-7702 delegation from the active wallet via `anvil_setCode` (local fork state only):
 anvil's public test accounts inherit mainnet sweeper delegations that make Permit2 reject their signatures.
 Never call it against a non-anvil node.
+`r` in the Liquidity Positions view (`q`) packages one PositionManager `modifyLiquidities(BURN_POSITION, TAKE_PAIR)`
+tx (`packageRemoveLiquidity` in `commands.go`, `helpers.BuildV4BurnCalldata`): removes all liquidity plus uncollected fees,
+burns the NFT, pays both currencies to the owner. No approvals; mins are the principal at the fresh pool price −0.5%.
 The Swap screen's `v` key picks the pool version (auto → V2 → V3 → V4, session-only, starts on V4); auto keeps `ResolvePairOnChain`'s
 V3 → V2 → V4 order. V4 resolution first checks the hook-less standard tiers (`V4FeeTiers`, WETH as native ETH) directly
 via StateView (`resolveV4StandardPool`), then falls back to the vendored index + bounded scan. V4 quotes take the V4
