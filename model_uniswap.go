@@ -90,6 +90,74 @@ type pairCacheEntry struct {
 	ok         bool
 }
 
+// poolPref is the Swap screen's Uniswap version choice, cycled with v.
+type poolPref uint8
+
+const (
+	poolPrefAuto poolPref = iota // V3, then V2, then V4 (ResolvePairOnChain's order)
+	poolPrefV2
+	poolPrefV3
+	poolPrefV4
+)
+
+func (p poolPref) version() helpers.PoolVersion {
+	return [...]helpers.PoolVersion{0, helpers.PoolVersionV2, helpers.PoolVersionV3, helpers.PoolVersionV4}[p]
+}
+
+func (p poolPref) label() string {
+	if p == poolPrefAuto {
+		return "auto"
+	}
+	return strings.ToLower(p.version().String())
+}
+
+// noPoolError is the quote error shown when the pair has no pool for pref.
+func noPoolError(pref poolPref, from, to string) string {
+	v := "V2/V3/V4"
+	if pref != poolPrefAuto {
+		v = pref.version().String()
+	}
+	return fmt.Sprintf("No Uniswap %s pool found for %s/%s", v, from, to)
+}
+
+// v4KeyMismatch reports when a V4 pool's currencies don't match the selected
+// tokens as V4 sees them (ETH is 0x0): pair lookups use WETH for both ETH and
+// WETH, so a native-ETH pool can resolve for a WETH selection and vice versa.
+func v4KeyMismatch(pr pairResolution, from, to uniswap.TokenOption) string {
+	if pr.version != helpers.PoolVersionV4 {
+		return ""
+	}
+	k := pr.v4Key
+	for _, t := range []uniswap.TokenOption{from, to} {
+		if c := v4CurrencyForToken(t); c != k.Currency0 && c != k.Currency1 {
+			if t.IsETH {
+				return "This V4 pool uses WETH, not native ETH: pick WETH"
+			}
+			return "This V4 pool uses native ETH, not WETH: pick ETH"
+		}
+	}
+	return ""
+}
+
+// swapRouteInfo describes the pool the current quote came from, e.g.
+// "via Uniswap V4 · 0.30%"; empty while there is no quote.
+func (m model) swapRouteInfo() string {
+	if m.uniswapQuote == nil {
+		return ""
+	}
+	switch m.uniswapLastVersion {
+	case helpers.PoolVersionV3:
+		return fmt.Sprintf("via Uniswap V3 · %.2f%%", float64(m.uniswapLastFee)/10000)
+	case helpers.PoolVersionV4:
+		s := fmt.Sprintf("via Uniswap V4 · %.2f%%", float64(m.uniswapLastV4Key.Fee)/10000)
+		if m.uniswapLastV4Key.Hooks != (common.Address{}) {
+			s += " · hook pool"
+		}
+		return s
+	}
+	return "via Uniswap V2 · 0.30%"
+}
+
 // tokenAddrForLookup returns the ERC-20 address to use when querying
 // factories/pools for opt — native ETH has no contract, so WETH stands in,
 // matching how the router/quoter calls already treat ETH elsewhere.
@@ -119,7 +187,7 @@ func (m *model) resolvePairCached(from, to uniswap.TokenOption) (res pairResolut
 	tokenInAddr := tokenAddrForLookup(from, addrs.WETH)
 	tokenOutAddr := tokenAddrForLookup(to, addrs.WETH)
 
-	entry, found := m.pairCache[pairCacheKey(tokenInAddr, tokenOutAddr)]
+	entry, found := m.pairCache[pairCacheKey(tokenInAddr, tokenOutAddr)+"_"+m.uniswapPoolPref.label()]
 	if !found {
 		return pairResolution{}, false, false
 	}
@@ -138,9 +206,9 @@ func (m *model) resolvePairCached(from, to uniswap.TokenOption) (res pairResolut
 // tokenA/tokenB. fromIdx/toIdx capture the dropdown selection active when the
 // lookup was dispatched, so handlePairLookupResult can detect a stale result
 // if the user changes the selection before the lookup returns.
-func resolvePairOnChain(client *rpc.Client, addrs helpers.UniswapNetworkAddresses, tokenA, tokenB common.Address, fromIdx, toIdx int, reverse bool) tea.Cmd {
+func resolvePairOnChain(client *rpc.Client, addrs helpers.UniswapNetworkAddresses, tokenA, tokenB common.Address, fromIdx, toIdx int, reverse bool, pref poolPref) tea.Cmd {
 	return func() tea.Msg {
-		key := pairCacheKey(tokenA, tokenB)
+		key := pairCacheKey(tokenA, tokenB) + "_" + pref.label()
 		if client == nil || client.Client == nil {
 			return pairLookupResultMsg{cacheKey: key, fromIdx: fromIdx, toIdx: toIdx, reverse: reverse, ok: false}
 		}
@@ -150,7 +218,13 @@ func resolvePairOnChain(client *rpc.Client, addrs helpers.UniswapNetworkAddresse
 		// affects lookups that fall through past V2/V3.
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		pool, err := helpers.ResolvePairOnChain(ctx, client.Client, addrs, tokenA, tokenB)
+		var pool helpers.ResolvedPool
+		var err error
+		if pref == poolPrefAuto {
+			pool, err = helpers.ResolvePairOnChain(ctx, client.Client, addrs, tokenA, tokenB)
+		} else {
+			pool, err = helpers.ResolvePairVersion(ctx, client.Client, addrs, tokenA, tokenB, pref.version())
+		}
 		if err != nil {
 			return pairLookupResultMsg{cacheKey: key, fromIdx: fromIdx, toIdx: toIdx, reverse: reverse, ok: false}
 		}
@@ -178,7 +252,7 @@ func (m *model) handlePairLookupResult(msg pairLookupResultMsg) (tea.Model, tea.
 	}
 	if !msg.ok {
 		if fromToken, toToken, ok := m.resolveSwapTokens(); ok {
-			m.uniswapQuoteError = fmt.Sprintf("No Uniswap V2/V3/V4 pool found for %s/%s", fromToken.Symbol, toToken.Symbol)
+			m.uniswapQuoteError = noPoolError(m.uniswapPoolPref, fromToken.Symbol, toToken.Symbol)
 			m.logWarn(m.uniswapQuoteError)
 		}
 		return m, nil
@@ -250,10 +324,10 @@ func (m *model) maybeRequestUniswapQuote() tea.Cmd {
 		tokenB := tokenAddrForLookup(toToken, addrs.WETH)
 		m.uniswapResolvingPair = true
 		m.clearQuoteState()
-		return resolvePairOnChain(m.ethClient, addrs, tokenA, tokenB, m.uniswapFromTokenIdx, m.uniswapToTokenIdx, false)
+		return resolvePairOnChain(m.ethClient, addrs, tokenA, tokenB, m.uniswapFromTokenIdx, m.uniswapToTokenIdx, false, m.uniswapPoolPref)
 	}
 	if !ok {
-		m.uniswapQuoteError = fmt.Sprintf("No Uniswap V2/V3/V4 pool found for %s/%s", fromToken.Symbol, toToken.Symbol)
+		m.uniswapQuoteError = noPoolError(m.uniswapPoolPref, fromToken.Symbol, toToken.Symbol)
 		return nil
 	}
 
@@ -264,6 +338,11 @@ func (m *model) maybeRequestUniswapQuote() tea.Cmd {
 	m.clearQuoteState()
 	m.uniswapEstimating = true
 
+	if msg := v4KeyMismatch(pr, fromToken, toToken); msg != "" {
+		m.uniswapQuoteError = msg
+		m.uniswapEstimating = false
+		return nil
+	}
 	m.uniswapLastVersion = pr.version
 	switch pr.version {
 	case helpers.PoolVersionV3:
@@ -274,7 +353,7 @@ func (m *model) maybeRequestUniswapQuote() tea.Cmd {
 		m.uniswapLastV4Key = pr.v4Key
 		m.uniswapLastV4PoolID = pr.v4PoolID
 		addrs := helpers.UniswapAddressesForChain(m.chainID())
-		return fetchV4SwapQuote(m.ethClient, addrs, pr.v4Key, pr.v4PoolID, pr.tokenIn, amountIn)
+		return fetchV4SwapQuote(m.ethClient, addrs, pr.v4Key, pr.v4PoolID, v4CurrencyForToken(fromToken), amountIn)
 	default:
 		m.uniswapLastFee = 0
 		return fetchUniswapQuote(m.ethClient, pr.pairAddr, pr.tokenIn, amountIn)
@@ -318,10 +397,10 @@ func (m *model) maybeRequestReverseUniswapQuote() tea.Cmd {
 		tokenB := tokenAddrForLookup(toToken, addrs.WETH)
 		m.uniswapResolvingPair = true
 		m.clearQuoteState()
-		return resolvePairOnChain(m.ethClient, addrs, tokenA, tokenB, m.uniswapFromTokenIdx, m.uniswapToTokenIdx, true)
+		return resolvePairOnChain(m.ethClient, addrs, tokenA, tokenB, m.uniswapFromTokenIdx, m.uniswapToTokenIdx, true, m.uniswapPoolPref)
 	}
 	if !ok {
-		m.uniswapQuoteError = fmt.Sprintf("No Uniswap V2/V3/V4 pool found for %s/%s", fromToken.Symbol, toToken.Symbol)
+		m.uniswapQuoteError = noPoolError(m.uniswapPoolPref, fromToken.Symbol, toToken.Symbol)
 		return nil
 	}
 
@@ -333,6 +412,11 @@ func (m *model) maybeRequestReverseUniswapQuote() tea.Cmd {
 	m.uniswapEstimating = true
 	m.logInfo(fmt.Sprintf("Calculating required input for %s %s", m.uniswapToAmount, toToken.Symbol))
 
+	if msg := v4KeyMismatch(pr, fromToken, toToken); msg != "" {
+		m.uniswapQuoteError = msg
+		m.uniswapEstimating = false
+		return nil
+	}
 	m.uniswapLastVersion = pr.version
 	switch pr.version {
 	case helpers.PoolVersionV3:
@@ -343,7 +427,7 @@ func (m *model) maybeRequestReverseUniswapQuote() tea.Cmd {
 		m.uniswapLastV4Key = pr.v4Key
 		m.uniswapLastV4PoolID = pr.v4PoolID
 		addrs := helpers.UniswapAddressesForChain(m.chainID())
-		return fetchV4ReverseSwapQuote(m.ethClient, addrs, pr.v4Key, pr.v4PoolID, pr.tokenIn, amountOut)
+		return fetchV4ReverseSwapQuote(m.ethClient, addrs, pr.v4Key, pr.v4PoolID, v4CurrencyForToken(fromToken), amountOut)
 	default:
 		m.uniswapLastFee = 0
 		return fetchReverseUniswapQuote(m.ethClient, pr.pairAddr, pr.tokenIn, amountOut, fromToken.Decimals)
@@ -724,6 +808,7 @@ const createPoolRangePct = 0.05
 type createPoolState struct {
 	token0, token1 uniswap.TokenOption
 	feeIdx         int // index into helpers.V4FeeTiers
+	presetIdx      int // index into createPoolPresets, cycled with p
 
 	checking bool
 	checked  bool

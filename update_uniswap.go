@@ -339,6 +339,13 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.toggleApprovalMode()
 		return m, nil
 
+	case "v", "V":
+		m.uniswapPoolPref = (m.uniswapPoolPref + 1) % (poolPrefV4 + 1)
+		m.logInfo("Swap pool version: " + m.uniswapPoolPref.label())
+		m.clearQuoteState()
+		m.lastQuoteFromAmount = ""
+		return m, m.maybeRequestUniswapQuote()
+
 	case "o", "O":
 		m.uniswapShowingPoolList = true
 		m.poolListPager.query = m.poolListSearch.Value()
@@ -552,17 +559,34 @@ func (m *model) updatePoolListSearch(msg tea.KeyMsg) tea.Cmd {
 	return cmd
 }
 
-// openCreatePool opens the V4 "New position" screen with the default pair
-// (ETH / AAVE, 0.3%) and starts the pool-existence check and balance load.
+// createPoolPresets are the tokens Create Pool pairs with ETH, in the order
+// p cycles through them; the first is the opening default. Mainnet only —
+// tokens not configured on the active chain are skipped.
+func createPoolPresets(chainID *big.Int) []uniswap.TokenOption {
+	addrs := helpers.UniswapAddressesForChain(chainID)
+	var out []uniswap.TokenOption
+	for _, t := range []uniswap.TokenOption{
+		{Symbol: "AAVE", Decimals: 18, Address: addrs.AAVE},
+		{Symbol: "UNI", Decimals: 18, Address: addrs.UNI},
+	} {
+		if t.Address != (common.Address{}) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// openCreatePool opens the V4 "New position" screen with the first preset
+// pair (ETH / AAVE, 0.3%) and starts the pool-existence check and balance load.
 func (m *model) openCreatePool() (tea.Model, tea.Cmd) {
 	tokens := m.buildTokenList()
 	cp := createPoolState{feeIdx: 2, rangeMode: cpRangePercent, focus: cpFieldAmount0}
 	var b uniswap.TokenOption
-	if aave := helpers.UniswapAddressesForChain(m.chainID()).AAVE; aave != (common.Address{}) {
-		b = uniswap.TokenOption{Symbol: "AAVE", Decimals: 18, Address: aave}
+	if presets := createPoolPresets(m.chainID()); len(presets) > 0 {
+		b = presets[0]
 	} else if len(tokens) > 1 {
 		b = tokens[1]
-		m.logWarn(fmt.Sprintf("AAVE not configured on this chain — defaulting to %s", b.Symbol))
+		m.logWarn(fmt.Sprintf("No Create Pool presets on this chain — defaulting to %s", b.Symbol))
 	} else {
 		m.logError("No token available to pair with ETH on this chain")
 		return m, nil
@@ -738,6 +762,16 @@ func (m *model) handleCreatePoolKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a", "A":
 		m.toggleApprovalMode()
 		return m, nil
+	case "p", "P":
+		presets := createPoolPresets(m.chainID())
+		if len(presets) < 2 {
+			return m, nil
+		}
+		cp.presetIdx = (cp.presetIdx + 1) % len(presets)
+		cp.setPair(m.buildTokenList()[0], presets[cp.presetIdx])
+		cp.startPrice, cp.amount0, cp.amount1 = "", "", ""
+		cp.tickLower, cp.tickUpper = 0, 0
+		return m, m.refreshCreatePool()
 	case "tab", "down":
 		m.moveCreatePoolFocus(1)
 		return m, nil

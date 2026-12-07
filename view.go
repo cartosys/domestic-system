@@ -1040,7 +1040,7 @@ func (m *model) renderWalletsPage(headerPanel string) (pageContent, nav string) 
 
 func (m *model) renderUniswapPage(headerPanel string) (pageContent, nav string) {
 	tokens := m.buildTokenList()
-	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList, m.uniswapShowingCreatePool, m.approvalUnlimited)
+	navStr := uniswap.Nav(m.w-2, m.poolEventMonitorActive, m.uniswapShowingLiquidity, m.v4BlockScanActive, m.uniswapShowingPoolList, m.uniswapShowingCreatePool, m.approvalUnlimited, m.uniswapPoolPref.label())
 
 	if m.uniswapShowingSelector {
 		c := uniswap.RenderTokenSelector(m.w, m.h-8, tokens, m.uniswapSelectorIdx, m.uniswapSelectorFor == 0)
@@ -1082,7 +1082,7 @@ func (m *model) renderUniswapPage(headerPanel string) (pageContent, nav string) 
 		m.uniswapFromTokenIdx, m.uniswapToTokenIdx,
 		m.uniswapFromAmount, m.uniswapToAmount,
 		m.uniswapFocusedField, m.uniswapEstimating, m.uniswapResolvingPair,
-		m.uniswapPriceImpactWarn, m.uniswapHookWarn)
+		m.uniswapPriceImpactWarn, m.uniswapHookWarn, m.swapRouteInfo())
 
 	// Content top-left within pageContent = PanelStyle's border(1)+padding(1,2).
 	contentLeft := 3

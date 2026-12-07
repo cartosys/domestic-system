@@ -24,6 +24,18 @@ const (
 	PoolVersionV4
 )
 
+func (v PoolVersion) String() string {
+	switch v {
+	case PoolVersionV2:
+		return "V2"
+	case PoolVersionV3:
+		return "V3"
+	case PoolVersionV4:
+		return "V4"
+	}
+	return fmt.Sprintf("PoolVersion(%d)", uint8(v))
+}
+
 // V4PoolKey mirrors Uniswap V4's on-chain PoolKey struct.
 type V4PoolKey struct {
 	Currency0   common.Address
@@ -48,6 +60,45 @@ type ResolvedPool struct {
 // to the same recency window FetchPoolKey already uses elsewhere in this
 // package, staying under the common ~100k-block eth_getLogs range limit.
 const v4LiveFallbackWindowBlocks = 99000
+
+// resolveV4StandardPool checks the hook-less pools at the standard fee tiers
+// (V4FeeTiers) directly via StateView — a fully-specified key needs no log
+// scan — and returns the one with the most liquidity. WETH is tried as native
+// ETH (currency 0x0), the form the Create Pool screen and most V4 ETH pools use.
+func resolveV4StandardPool(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address) (ResolvedPool, bool) {
+	if addrs.V4StateView == (common.Address{}) {
+		return ResolvedPool{}, false
+	}
+	stateViewABI, err := abi.JSON(strings.NewReader(poolManagerViewABI))
+	if err != nil {
+		return ResolvedPool{}, false
+	}
+	if tokenA == addrs.WETH {
+		tokenA = common.Address{}
+	}
+	if tokenB == addrs.WETH {
+		tokenB = common.Address{}
+	}
+	c0, c1 := tokenA, tokenB
+	if strings.ToLower(c0.Hex()) > strings.ToLower(c1.Hex()) {
+		c0, c1 = c1, c0
+	}
+	var best ResolvedPool
+	var bestLiq *big.Int
+	for _, t := range V4FeeTiers {
+		key := V4PoolKey{Currency0: c0, Currency1: c1, Fee: t.Fee, TickSpacing: t.TickSpacing}
+		id := ComputePoolId(key.Currency0, key.Currency1, key.Hooks, key.Fee, key.TickSpacing)
+		sp, _, _, _, liq, lerr := v4GetSlot0(ctx, client, &stateViewABI, addrs.V4StateView, id)
+		if lerr != nil || sp == nil || sp.Sign() == 0 || liq == nil || liq.Sign() <= 0 {
+			continue
+		}
+		if bestLiq == nil || liq.Cmp(bestLiq) > 0 {
+			best = ResolvedPool{Version: PoolVersionV4, V4Key: key, V4PoolID: id}
+			bestLiq = liq
+		}
+	}
+	return best, bestLiq != nil
+}
 
 // resolveV4Pool finds a V4 pool for tokenA/tokenB. V4 has no on-chain
 // factory/registry to query live the way V2's getPair/V3's getPool do — a

@@ -265,6 +265,7 @@ type model struct {
 	uniswapLastFee        uint32              // valid when uniswapLastVersion == PoolVersionV3
 	uniswapLastV4Key      helpers.V4PoolKey   // valid when uniswapLastVersion == PoolVersionV4
 	uniswapLastV4PoolID   common.Hash         // valid when uniswapLastVersion == PoolVersionV4
+	uniswapPoolPref       poolPref            // Uniswap version the Swap screen routes through (v key, V4 at start); session-only
 
 	// On-chain pair/pool resolution (replaces the old hardcoded pair table)
 	pairCache            map[string]pairCacheEntry
@@ -592,6 +593,7 @@ func newModel() model {
 		logSpinner:         logSpin,
 		detailsCache:       make(map[string]rpc.WalletDetails),
 		pairCache:          make(map[string]pairCacheEntry),
+		uniswapPoolPref:    poolPrefV4,
 		dapps:           config.DefaultDapps(),
 		selectedDappIdx: 0,
 		detailsInWallets:   true, // Enable split panel view by default

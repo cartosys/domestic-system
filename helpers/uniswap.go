@@ -74,6 +74,7 @@ type UniswapNetworkAddresses struct {
 	DAI    common.Address
 	SPCXon common.Address // SpaceX (Ondo Tokenized) — mainnet only
 	AAVE   common.Address // default token B for Create Pool — mainnet only
+	UNI    common.Address // second Create Pool preset (ETH/UNI) — mainnet only
 
 	// Uniswap V3
 	FactoryV3    common.Address // V3 factory, for on-chain getPool() lookups
@@ -103,6 +104,7 @@ var mainnetUniswapAddresses = UniswapNetworkAddresses{
 	DAI:    DAIAddress,
 	SPCXon: common.HexToAddress("0xc9eef266834730340A55B6CC24621B31BAF55581"),
 	AAVE:   common.HexToAddress("0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9"),
+	UNI:    common.HexToAddress("0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"),
 
 	FactoryV3:    common.HexToAddress("0x1F98431c8aD98523631AE4a59f267346ea31F984"),
 	QuoterV2:     common.HexToAddress("0x61fFE014bA17989E743c5F6cB21bF9697530B21e"),
@@ -437,6 +439,43 @@ func v3PoolLiquidity(ctx context.Context, client *ethclient.Client, pool common.
 // query live, so this tier costs more (see resolveV4Pool) and is only worth
 // paying when the established versions come up empty.
 func ResolvePairOnChain(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address) (ResolvedPool, error) {
+	for _, v := range []PoolVersion{PoolVersionV3, PoolVersionV2, PoolVersionV4} {
+		if pool, ok := resolveVersion(ctx, client, addrs, tokenA, tokenB, v); ok {
+			return pool, nil
+		}
+	}
+	return ResolvedPool{}, fmt.Errorf("no Uniswap V2, V3, or V4 pool found")
+}
+
+// ResolvePairVersion is ResolvePairOnChain restricted to one Uniswap version,
+// for when the user picks the version on the Swap screen.
+func ResolvePairVersion(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address, v PoolVersion) (ResolvedPool, error) {
+	if pool, ok := resolveVersion(ctx, client, addrs, tokenA, tokenB, v); ok {
+		return pool, nil
+	}
+	return ResolvedPool{}, fmt.Errorf("no Uniswap %s pool found", v)
+}
+
+func resolveVersion(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address, v PoolVersion) (ResolvedPool, bool) {
+	switch v {
+	case PoolVersionV3:
+		return resolveV3Pool(ctx, client, addrs, tokenA, tokenB)
+	case PoolVersionV2:
+		return resolveV2Pool(ctx, client, addrs, tokenA, tokenB)
+	case PoolVersionV4:
+		if addrs.V4PoolManager == (common.Address{}) {
+			return ResolvedPool{}, false
+		}
+		if pool, ok := resolveV4StandardPool(ctx, client, addrs, tokenA, tokenB); ok {
+			return pool, true
+		}
+		return resolveV4Pool(ctx, client, addrs, tokenA, tokenB)
+	}
+	return ResolvedPool{}, false
+}
+
+// resolveV3Pool returns the V3 fee tier with the highest liquidity().
+func resolveV3Pool(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address) (ResolvedPool, bool) {
 	var bestV3Addr common.Address
 	var bestV3Fee uint32
 	var bestV3Liquidity *big.Int
@@ -459,26 +498,23 @@ func ResolvePairOnChain(ctx context.Context, client *ethclient.Client, addrs Uni
 		}
 	}
 	if bestV3Liquidity != nil {
-		return ResolvedPool{Version: PoolVersionV3, PairAddr: bestV3Addr, V3Fee: bestV3Fee}, nil
+		return ResolvedPool{Version: PoolVersionV3, PairAddr: bestV3Addr, V3Fee: bestV3Fee}, true
 	}
+	return ResolvedPool{}, false
+}
 
+// resolveV2Pool returns the V2 pair if it has non-zero reserves.
+func resolveV2Pool(ctx context.Context, client *ethclient.Client, addrs UniswapNetworkAddresses, tokenA, tokenB common.Address) (ResolvedPool, bool) {
 	if addrs.Factory != (common.Address{}) {
 		pair, perr := v2FactoryGetPair(ctx, client, addrs.Factory, tokenA, tokenB)
 		if perr == nil && pair != (common.Address{}) {
 			r0, r1, rerr := fetchReserves(ctx, client, pair)
 			if rerr == nil && r0.Sign() > 0 && r1.Sign() > 0 {
-				return ResolvedPool{Version: PoolVersionV2, PairAddr: pair}, nil
+				return ResolvedPool{Version: PoolVersionV2, PairAddr: pair}, true
 			}
 		}
 	}
-
-	if addrs.V4PoolManager != (common.Address{}) {
-		if pool, ok := resolveV4Pool(ctx, client, addrs, tokenA, tokenB); ok {
-			return pool, nil
-		}
-	}
-
-	return ResolvedPool{}, fmt.Errorf("no Uniswap V2, V3, or V4 pool found")
+	return ResolvedPool{}, false
 }
 
 // FormatSwapQuote returns a human-readable string for a swap quote

@@ -29,7 +29,7 @@ type TokenOption struct {
 // poolMonitorActive controls the color of the pool event monitor hotkey.
 // liquidityActive controls the color of the liquidity hotkey.
 // blockScanActive controls the color of the block scan hotkey.
-func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive, createPoolActive, approvalUnlimited bool) string {
+func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolListActive, createPoolActive, approvalUnlimited bool, poolPref string) string {
 	var pItem string
 	if poolMonitorActive {
 		pKey := lipgloss.NewStyle().Foreground(styles.CError).Bold(true).Render("p")
@@ -80,6 +80,11 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		aItem = styles.Key("a") + " approvals: " + lipgloss.NewStyle().Foreground(styles.CWarn).Render("unlimited")
 	}
 
+	vItem := styles.Key("v") + " pool: " + poolPref
+	if poolPref != "auto" {
+		vItem = styles.Key("v") + " pool: " + lipgloss.NewStyle().Foreground(styles.CAccent2).Render(poolPref)
+	}
+
 	left := strings.Join([]string{
 		styles.Key("↑/↓") + " navigate",
 		styles.Key("m") + " max",
@@ -90,6 +95,7 @@ func Nav(width int, poolMonitorActive, liquidityActive, blockScanActive, poolLis
 		oItem,
 		cItem,
 		aItem,
+		vItem,
 	}, "   ")
 
 	return styles.NavStyle.Width(width).Render(left)
@@ -107,7 +113,7 @@ type SwapGeometry struct {
 }
 
 // Render renders the Uniswap swap interface
-func Render(width, height int, tokens []TokenOption, fromIdx, toIdx int, fromAmount, toAmount string, focusedField int, estimating, resolvingPair bool, priceImpactWarn, hookWarn string) (string, SwapGeometry) {
+func Render(width, height int, tokens []TokenOption, fromIdx, toIdx int, fromAmount, toAmount string, focusedField int, estimating, resolvingPair bool, priceImpactWarn, hookWarn, routeInfo string) (string, SwapGeometry) {
 	// Create the main swap container
 	containerWidth := helpers.Min(80, width-4)
 	
@@ -295,6 +301,9 @@ func Render(width, height int, tokens []TokenOption, fromIdx, toIdx int, fromAmo
 	contentParts = append(contentParts, fromBox, swapArrow)
 	toBoxIdx := len(contentParts)
 	contentParts = append(contentParts, toBox)
+	if routeInfo != "" {
+		contentParts = append(contentParts, lipgloss.NewStyle().Foreground(styles.CMuted).Width(containerWidth).Align(lipgloss.Center).Render(routeInfo))
+	}
 
 	// Add warnings if present
 	if warningDisplay != "" {
@@ -1253,7 +1262,7 @@ func RenderCreatePool(width int, v CreatePoolView) string {
 			Background(styles.CAccent).Foreground(styles.CBlack).Bold(true)
 	}
 
-	hints := muted.Width(w).Align(lipgloss.Center).Render("tab/↑↓ fields · ←/→ toggle · enter pick · +/− step bound · m max · esc back")
+	hints := muted.Width(w).Align(lipgloss.Center).Render("tab/↑↓ fields · ←/→ toggle · enter pick · p next preset pair · +/− step bound · m max · esc back")
 
 	out := lipgloss.JoinVertical(lipgloss.Center, header, card1, card2, card3, btn.Render(btnLabel), hints)
 
