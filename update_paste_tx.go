@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // pasteSignedTxDialogWidth is the fixed width of the paste-tx popup across all phases.
@@ -212,6 +213,17 @@ func (m *model) handlePasteSignedTxMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pasteTxOnChainInfo = msg.info
 			m.pasteTxPhase = pasteTxPhaseResult
 			m.logSuccess(fmt.Sprintf("Transaction confirmed in block %d (%s)", msg.info.BlockNumber, msg.info.Status))
+			// A confirmed tx sent from the Liquidity Positions view (e.g. a
+			// removal) changes the positions: reload them so the list is current.
+			if msg.info.Status == "Success" && m.activePage == config.PageUniswap && m.uniswapShowingLiquidity &&
+				m.activeAddress != "" && m.rpcURL != "" {
+				m.liquidityLoading = true
+				m.liquidityPositions = nil
+				m.liquidityErr = ""
+				m.liquidityFocusedIdx = 0
+				m.logInfo("Refreshing V4 liquidity positions…")
+				return m, fetchLiquidityPositions(m.rpcURL, common.HexToAddress(m.activeAddress))
+			}
 		}
 		return m, nil
 
