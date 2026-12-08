@@ -138,6 +138,11 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.uniswapToTokenIdx = m.uniswapSelectorIdx
 			}
 			m.uniswapShowingSelector = false
+			if tokens := m.buildTokenList(); m.uniswapFromTokenIdx < len(tokens) && m.uniswapToTokenIdx < len(tokens) {
+				m.lastSwapFrom = tokens[m.uniswapFromTokenIdx].Address.Hex()
+				m.lastSwapTo = tokens[m.uniswapToTokenIdx].Address.Hex()
+				m.saveConfig()
+			}
 			// Trigger quote fetch since token selection changed
 			return m, m.maybeRequestUniswapQuote()
 		}

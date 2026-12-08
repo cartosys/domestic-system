@@ -62,6 +62,8 @@ func (m *model) saveConfig() {
 		Logger:        m.logEnabled,
 		WatchedTokens: tokenWatchToConfigList(m.tokenWatch),
 		ApprovalMode:  mode,
+		LastSwapFrom:  m.lastSwapFrom,
+		LastSwapTo:    m.lastSwapTo,
 	})
 }
 
@@ -214,6 +216,20 @@ func (m *model) navigateTo(page config.Page) tea.Cmd {
 	case config.PageUniswap:
 		m.uniswapFromTokenIdx = 0
 		m.uniswapToTokenIdx = 1
+		if m.lastSwapFrom != "" && m.lastSwapTo != "" {
+			from, to := -1, -1
+			for i, t := range m.buildTokenList() {
+				if strings.EqualFold(t.Address.Hex(), m.lastSwapFrom) {
+					from = i
+				}
+				if strings.EqualFold(t.Address.Hex(), m.lastSwapTo) {
+					to = i
+				}
+			}
+			if from >= 0 && to >= 0 && from != to {
+				m.uniswapFromTokenIdx, m.uniswapToTokenIdx = from, to
+			}
+		}
 		m.uniswapFromAmount = ""
 		m.uniswapToAmount = ""
 		m.uniswapFocusedField = 0

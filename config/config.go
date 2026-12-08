@@ -15,6 +15,10 @@ type Config struct {
 	// ApprovalMode sizes ERC20 approvals: "" (default) approves the exact
 	// amount being worked with; "unlimited" approves MaxUint256 once.
 	ApprovalMode string `json:"approval_mode,omitempty"`
+	// LastSwapFrom/LastSwapTo are the token addresses of the last selected
+	// swap pair (zero address = ETH), restored when the swap view opens.
+	LastSwapFrom string `json:"last_swap_from,omitempty"`
+	LastSwapTo   string `json:"last_swap_to,omitempty"`
 }
 
 // WatchedToken represents a persisted ERC-20 token entry in the watchlist.

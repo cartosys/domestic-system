@@ -180,6 +180,8 @@ type model struct {
 	// approvalUnlimited sizes ERC20 approvals at MaxUint256 instead of the
 	// exact amount (toggled with "a" on the Uniswap page, persisted in config).
 	approvalUnlimited bool
+	// lastSwapFrom/lastSwapTo persist the last selected swap pair by address.
+	lastSwapFrom, lastSwapTo string
 	logger      *log.Logger
 	logBuffer   *strings.Builder
 	logViewport viewport.Model
@@ -582,6 +584,8 @@ func newModel() model {
 		configPath:         configPath,
 		logEnabled:         cfg.Logger,
 		approvalUnlimited:  cfg.ApprovalMode == "unlimited",
+		lastSwapFrom:       cfg.LastSwapFrom,
+		lastSwapTo:         cfg.LastSwapTo,
 		logViewport:        vp,
 		v4EventsViewport:   v4vp,
 		poolListSearch:     poolSearch,
