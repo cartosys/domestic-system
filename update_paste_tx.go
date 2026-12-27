@@ -16,7 +16,6 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/ethereum/go-ethereum/common"
 )
 
 // pasteSignedTxDialogWidth is the fixed width of the paste-tx popup across all phases.
@@ -194,6 +193,9 @@ func (m *model) handlePasteSignedTxMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pasteTxPhase = pasteTxPhasePolling
 		m.pasteTxCountdown = 30
 		m.logSuccess("Broadcast signed transaction — hash " + msg.txHash)
+		if msg.saveErr != nil {
+			m.logWarn("Activity not saved: " + msg.saveErr.Error())
+		}
 		return m, tea.Batch(
 			pollTxOnChain(m.ethClient, msg.txHash),
 			pasteTxCountdownTick(),
@@ -213,6 +215,11 @@ func (m *model) handlePasteSignedTxMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pasteTxOnChainInfo = msg.info
 			m.pasteTxPhase = pasteTxPhaseResult
 			m.logSuccess(fmt.Sprintf("Transaction confirmed in block %d (%s)", msg.info.BlockNumber, msg.info.Status))
+			// Mints and removals update the local V4 position cache straight
+			// from the receipt, before any reload below reads it.
+			if msg.info.Status == "Success" && m.applyV4PositionTransfers(msg.info.Logs) {
+				m.saveConfig()
+			}
 			// A confirmed tx sent from the Liquidity Positions view (e.g. a
 			// removal) changes the positions: reload them so the list is current.
 			if msg.info.Status == "Success" && m.activePage == config.PageUniswap && m.uniswapShowingLiquidity &&
@@ -222,8 +229,9 @@ func (m *model) handlePasteSignedTxMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.liquidityErr = ""
 				m.liquidityFocusedIdx = 0
 				m.logInfo("Refreshing V4 liquidity positions…")
-				return m, fetchLiquidityPositions(m.rpcURL, common.HexToAddress(m.activeAddress))
+				return m, tea.Batch(m.fetchActiveLiquidityPositions(), m.refreshActivity())
 			}
+			return m, m.refreshActivity()
 		}
 		return m, nil
 
@@ -269,7 +277,7 @@ func (m *model) submitPasteTxIfValid() (tea.Model, tea.Cmd, bool) {
 	m.pasteTxForm = nil
 	m.pasteTxPhase = pasteTxPhaseSending
 	m.logInfo("Broadcasting pasted signed transaction…")
-	return m, broadcastSignedTx(m.ethClient, raw), true
+	return m, broadcastSignedTx(m.ethClient, m.eventStore, decoded, raw), true
 }
 
 // handlePasteSignedTxKey handles key presses for dialogPasteSignedTx,

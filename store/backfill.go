@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm-wallet-tui/indexer"
+	"charm-wallet-tui/rpc"
 
 	"github.com/ethereum/go-ethereum/ethclient"
 )
@@ -50,6 +51,17 @@ func (s *Store) IndexV4Backfill(ctx context.Context, httpURL string, fromBlock, 
 		}
 		defer client.Close()
 
+		chainID, err := client.ChainID(ctx)
+		if err != nil {
+			emit(fmt.Sprintf("[IndexBackfill] ERROR: chain ID: %v", err))
+			return
+		}
+		net := rpc.DetectNetwork(ctx, client, chainID, httpURL)
+		if net.Kind == rpc.NetworkUndetected {
+			emit("[IndexBackfill] ERROR: could not tell whether this node is a fork")
+			return
+		}
+
 		totalBlocks := toBlock - fromBlock + 1
 		emit(fmt.Sprintf("[IndexBackfill] scanning blocks %d–%d (%d blocks)", fromBlock, toBlock, totalBlocks))
 
@@ -74,7 +86,7 @@ func (s *Store) IndexV4Backfill(ctx context.Context, httpURL string, fromBlock, 
 			saved := 0
 			for _, ev := range events {
 				if ev.Kind == indexer.V4KindInitialize {
-					if err := s.SaveV4PoolEvent(ev); err != nil {
+					if err := s.SaveV4PoolEvent(ev, net.LocalEndpoint(ev.Block)); err != nil {
 						emit(fmt.Sprintf("[IndexBackfill] WARN: save initialize: %v", err))
 					} else {
 						saved++
@@ -85,7 +97,7 @@ func (s *Store) IndexV4Backfill(ctx context.Context, httpURL string, fromBlock, 
 			}
 			for _, ev := range events {
 				if ev.Kind != indexer.V4KindInitialize {
-					if err := s.SaveV4PoolEvent(ev); err != nil {
+					if err := s.SaveV4PoolEvent(ev, net.LocalEndpoint(ev.Block)); err != nil {
 						emit(fmt.Sprintf("[IndexBackfill] WARN: save %s: %v", ev.Kind, err))
 					} else {
 						saved++

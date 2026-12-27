@@ -253,6 +253,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateToV4(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -295,119 +299,117 @@ func toInt64(x *big.Int) int64 {
 // ---- ERC-20 events ----------------------------------------------------------
 
 // SaveEvent inserts an indexed ERC-20 Transfer event. Silently ignores duplicates.
-func (s *Store) SaveEvent(ev indexer.IndexedEvent) error {
+// endpoint is the event block's rpc.Network.LocalEndpoint ("" = public chain).
+func (s *Store) SaveEvent(ev indexer.IndexedEvent, endpoint string) error {
 	valueHex := "0x0"
 	if ev.Value != nil {
 		valueHex = "0x" + ev.Value.Text(16)
 	}
-	_, err := s.db.Exec(`
+	return s.insertEvent("indexed_events", `tx_hash = ? AND log_index = ?`, []any{ev.TxHash.Hex(), ev.LogIndex}, endpoint, `
 		INSERT OR IGNORE INTO indexed_events
-			(block, tx_hash, log_index, from_addr, to_addr, value_hex, token_addr, symbol, decimals)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(block, tx_hash, log_index, from_addr, to_addr, value_hex, token_addr, symbol, decimals, endpoint)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,?)`,
 		ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.From.Hex(), ev.To.Hex(), valueHex,
 		ev.Token.Hex(), ev.Symbol, ev.Decimals,
 	)
-	return err
 }
 
 // ---- Uniswap V4 events ------------------------------------------------------
 
 // SaveV4PoolEvent routes the event to the appropriate typed table.
 // Silently ignores duplicates (UNIQUE on tx_hash, log_index).
-func (s *Store) SaveV4PoolEvent(ev indexer.V4PoolEvent) error {
+// endpoint is the event block's rpc.Network.LocalEndpoint ("" = public chain).
+func (s *Store) SaveV4PoolEvent(ev indexer.V4PoolEvent, endpoint string) error {
 	switch ev.Kind {
 	case indexer.V4KindInitialize:
-		return s.saveInitialize(ev)
+		return s.saveInitialize(ev, endpoint)
 	case indexer.V4KindSwap:
-		return s.saveSwap(ev)
+		return s.saveSwap(ev, endpoint)
 	case indexer.V4KindModifyLiquidity:
-		return s.saveModifyLiquidity(ev)
+		return s.saveModifyLiquidity(ev, endpoint)
 	case indexer.V4KindDonate:
-		return s.saveDonate(ev)
+		return s.saveDonate(ev, endpoint)
 	case indexer.V4KindTransfer:
-		return s.saveTransfer(ev)
+		return s.saveTransfer(ev, endpoint)
 	default:
 		return nil
 	}
 }
 
-func (s *Store) saveInitialize(ev indexer.V4PoolEvent) error {
-	_, err := s.db.Exec(`
+func (s *Store) saveInitialize(ev indexer.V4PoolEvent, endpoint string) error {
+	return s.insertEvent("v4_pools", `pool_id = ?`, []any{ev.PoolID.Hex()}, endpoint, `
 		INSERT OR IGNORE INTO v4_pools
 			(pool_id, block, tx_hash, log_index,
-			 currency0, currency1, fee, tick_spacing, hooks, sqrt_price, init_tick)
-		VALUES (?,?,?,?, ?,?,?,?,?,?,?)`,
+			 currency0, currency1, fee, tick_spacing, hooks, sqrt_price, init_tick, endpoint)
+		VALUES (?,?,?,?, ?,?,?,?,?,?,?,?)`,
 		ev.PoolID.Hex(), ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.Currency0.Hex(), ev.Currency1.Hex(),
 		toInt64(ev.Fee), toInt64(ev.TickSpacing), ev.Hooks.Hex(),
 		bigText(ev.SqrtPriceX96), toInt64(ev.Tick),
 	)
-	return err
 }
 
-func (s *Store) saveSwap(ev indexer.V4PoolEvent) error {
-	_, err := s.db.Exec(`
+func (s *Store) saveSwap(ev indexer.V4PoolEvent, endpoint string) error {
+	return s.insertEvent("v4_swaps", `tx_hash = ? AND log_index = ?`, []any{ev.TxHash.Hex(), ev.LogIndex}, endpoint, `
 		INSERT OR IGNORE INTO v4_swaps
 			(block, tx_hash, log_index, pool_id, sender,
-			 amount0, amount1, sqrt_price, liquidity, tick, fee)
-		VALUES (?,?,?,?,?, ?,?,?,?,?,?)`,
+			 amount0, amount1, sqrt_price, liquidity, tick, fee, endpoint)
+		VALUES (?,?,?,?,?, ?,?,?,?,?,?,?)`,
 		ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.PoolID.Hex(), ev.Sender.Hex(),
 		bigText(ev.Amount0), bigText(ev.Amount1),
 		bigText(ev.SqrtPriceX96), bigText(ev.Liquidity),
 		toInt64(ev.Tick), toInt64(ev.Fee),
 	)
-	return err
 }
 
-func (s *Store) saveModifyLiquidity(ev indexer.V4PoolEvent) error {
-	_, err := s.db.Exec(`
+func (s *Store) saveModifyLiquidity(ev indexer.V4PoolEvent, endpoint string) error {
+	return s.insertEvent("v4_modify_liquidity", `tx_hash = ? AND log_index = ?`, []any{ev.TxHash.Hex(), ev.LogIndex}, endpoint, `
 		INSERT OR IGNORE INTO v4_modify_liquidity
 			(block, tx_hash, log_index, pool_id, sender,
-			 tick_lower, tick_upper, liq_delta, salt)
-		VALUES (?,?,?,?,?, ?,?,?,?)`,
+			 tick_lower, tick_upper, liq_delta, salt, endpoint)
+		VALUES (?,?,?,?,?, ?,?,?,?,?)`,
 		ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.PoolID.Hex(), ev.Sender.Hex(),
 		toInt64(ev.TickLower), toInt64(ev.TickUpper),
 		bigText(ev.LiquidityDelta), ev.Salt.Hex(),
 	)
-	return err
 }
 
-func (s *Store) saveDonate(ev indexer.V4PoolEvent) error {
-	_, err := s.db.Exec(`
+func (s *Store) saveDonate(ev indexer.V4PoolEvent, endpoint string) error {
+	return s.insertEvent("v4_donates", `tx_hash = ? AND log_index = ?`, []any{ev.TxHash.Hex(), ev.LogIndex}, endpoint, `
 		INSERT OR IGNORE INTO v4_donates
-			(block, tx_hash, log_index, pool_id, sender, amount0, amount1)
-		VALUES (?,?,?,?,?,?,?)`,
+			(block, tx_hash, log_index, pool_id, sender, amount0, amount1, endpoint)
+		VALUES (?,?,?,?,?,?,?,?)`,
 		ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.PoolID.Hex(), ev.Sender.Hex(),
 		bigText(ev.Amount0), bigText(ev.Amount1),
 	)
-	return err
 }
 
-func (s *Store) saveTransfer(ev indexer.V4PoolEvent) error {
-	_, err := s.db.Exec(`
+func (s *Store) saveTransfer(ev indexer.V4PoolEvent, endpoint string) error {
+	return s.insertEvent("v4_transfers", `tx_hash = ? AND log_index = ?`, []any{ev.TxHash.Hex(), ev.LogIndex}, endpoint, `
 		INSERT OR IGNORE INTO v4_transfers
-			(block, tx_hash, log_index, caller, from_addr, to_addr, token_id, amount)
-		VALUES (?,?,?,?,?,?,?,?)`,
+			(block, tx_hash, log_index, caller, from_addr, to_addr, token_id, amount, endpoint)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
 		ev.Block, ev.TxHash.Hex(), ev.LogIndex,
 		ev.Caller.Hex(), ev.From.Hex(), ev.To.Hex(),
 		bigText(ev.TokenID), bigText(ev.Amount0),
 	)
-	return err
 }
 
 // ---- Queries ----------------------------------------------------------------
 
-// RecentEvents returns up to limit ERC-20 events ordered newest block first.
-func (s *Store) RecentEvents(limit int) ([]indexer.IndexedEvent, error) {
+// RecentEvents returns up to limit ERC-20 events ordered newest block first:
+// public-chain rows plus those of the given fork/dev endpoint ("" = none).
+func (s *Store) RecentEvents(limit int, endpoint string) ([]indexer.IndexedEvent, error) {
 	rows, err := s.db.Query(`
 		SELECT block, tx_hash, log_index, from_addr, to_addr, value_hex, token_addr, symbol, decimals
 		FROM indexed_events
+		WHERE endpoint IN ('', ?)
 		ORDER BY block DESC, id DESC
-		LIMIT ?`, limit)
+		LIMIT ?`, endpoint, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -518,14 +520,22 @@ func v4PoolSearchWhere(search string) (string, []any) {
 
 // V4PoolStatsPage returns one page of indexed pools (newest first) matching search,
 // with per-pool swap and liquidity aggregates, plus the total number of matching pools.
+// Rows from fork/dev nodes other than endpoint are left out ("" = all of them).
 // Aggregates are per-pool subqueries so only the requested page is aggregated.
-func (s *Store) V4PoolStatsPage(search string, limit, offset int) ([]PoolRow, int, error) {
+func (s *Store) V4PoolStatsPage(search, endpoint string, limit, offset int) ([]PoolRow, int, error) {
 	where, args := v4PoolSearchWhere(search)
+	if where == "" {
+		where = "WHERE p.endpoint IN ('', v.endpoint)"
+	} else {
+		where += " AND p.endpoint IN ('', v.endpoint)"
+	}
+	args = append([]any{endpoint}, args...) // binds v, which precedes the search terms
 
 	var total int
 	if err := s.db.QueryRow(`
 		SELECT COUNT(*)
 		FROM v4_pools p
+		CROSS JOIN (SELECT ? AS endpoint) v
 		LEFT JOIN erc20_tokens t0 ON t0.address = p.currency0
 		LEFT JOIN erc20_tokens t1 ON t1.address = p.currency1
 		`+where, args...).Scan(&total); err != nil {
@@ -539,20 +549,21 @@ func (s *Store) V4PoolStatsPage(search string, limit, offset int) ([]PoolRow, in
 			p.tx_hash,
 			COALESCE(t0.symbol, '') AS token0, COALESCE(t0.name, '') AS name0,
 			p.currency0 AS name0_address,
-			(SELECT COALESCE(SUM(ABS(s.amount0)), 0) FROM v4_swaps s WHERE s.pool_id = p.pool_id) AS swap_volume0,
+			(SELECT COALESCE(SUM(ABS(s.amount0)), 0) FROM v4_swaps s WHERE s.pool_id = p.pool_id AND s.endpoint IN ('', v.endpoint)) AS swap_volume0,
 			COALESCE(t1.symbol, '') AS token1, COALESCE(t1.name, '') AS name1,
 			p.currency1 AS name1_address,
-			(SELECT COALESCE(SUM(ABS(s.amount1)), 0) FROM v4_swaps s WHERE s.pool_id = p.pool_id) AS swap_volume1,
+			(SELECT COALESCE(SUM(ABS(s.amount1)), 0) FROM v4_swaps s WHERE s.pool_id = p.pool_id AND s.endpoint IN ('', v.endpoint)) AS swap_volume1,
 			p.fee,
 			COALESCE(t0.decimals, 18) AS dec0,
 			COALESCE(t1.decimals, 18) AS dec1,
-			(SELECT COUNT(*) FROM v4_swaps s WHERE s.pool_id = p.pool_id) AS swaps,
-			(SELECT COUNT(*) FROM v4_modify_liquidity ml WHERE ml.pool_id = p.pool_id) AS liq_events,
-			(SELECT COALESCE(SUM(ABS(ml.liq_delta)), 0) FROM v4_modify_liquidity ml WHERE ml.pool_id = p.pool_id) AS liq_volume,
+			(SELECT COUNT(*) FROM v4_swaps s WHERE s.pool_id = p.pool_id AND s.endpoint IN ('', v.endpoint)) AS swaps,
+			(SELECT COUNT(*) FROM v4_modify_liquidity ml WHERE ml.pool_id = p.pool_id AND ml.endpoint IN ('', v.endpoint)) AS liq_events,
+			(SELECT COALESCE(SUM(ABS(ml.liq_delta)), 0) FROM v4_modify_liquidity ml WHERE ml.pool_id = p.pool_id AND ml.endpoint IN ('', v.endpoint)) AS liq_volume,
 			p.seen_at,
 			p.hooks,
 			p.tick_spacing
 		FROM v4_pools p
+		CROSS JOIN (SELECT ? AS endpoint) v
 		LEFT JOIN erc20_tokens t0 ON t0.address = p.currency0
 		LEFT JOIN erc20_tokens t1 ON t1.address = p.currency1
 		`+where+`

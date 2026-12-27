@@ -25,9 +25,9 @@ func indexERC20TokensCmd(s *store.Store, rpcURL string, addrs ...common.Address)
 	}
 }
 
-func loadRecentEvents(s *store.Store, limit int) tea.Cmd {
+func loadRecentEvents(s *store.Store, limit int, endpoint string) tea.Cmd {
 	return func() tea.Msg {
-		events, err := s.RecentEvents(limit)
+		events, err := s.RecentEvents(limit, endpoint)
 		if err != nil {
 			return recentEventsMsg{err: err}
 		}
@@ -76,16 +76,16 @@ func waitForV4BlockScanLine(scanner *helpers.V4BlockScanner) tea.Cmd {
 	}
 }
 
-func loadPoolPageCmd(s *store.Store, view poolViewKind, search string, offset, limit, seq int) tea.Cmd {
+func loadPoolPageCmd(s *store.Store, view poolViewKind, search, endpoint string, offset, limit, seq int) tea.Cmd {
 	return func() tea.Msg {
-		rows, total, err := s.V4PoolStatsPage(search, limit, offset)
+		rows, total, err := s.V4PoolStatsPage(search, endpoint, limit, offset)
 		return poolPageMsg{view: view, seq: seq, offset: offset, rows: rows, total: total, err: err}
 	}
 }
 
-func savePoolEventCmd(s *store.Store, ev indexer.V4PoolEvent) tea.Cmd {
+func savePoolEventCmd(s *store.Store, ev indexer.V4PoolEvent, endpoint string) tea.Cmd {
 	return func() tea.Msg {
-		return poolEventSavedMsg{event: ev, err: s.SaveV4PoolEvent(ev)}
+		return poolEventSavedMsg{event: ev, err: s.SaveV4PoolEvent(ev, endpoint)}
 	}
 }
 

@@ -731,6 +731,7 @@ func (m *model) handleWalletsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.navigateTo(config.PageWatchedTokens)
 
 	case "h", "H":
+		return m, m.openActivity()
 
 	case "esc":
 		return m, tea.Quit

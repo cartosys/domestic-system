@@ -141,6 +141,8 @@ func (m *model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleQRAnimTick()
 	case terraNullClaimsCountMsg:
 		return m.handleTerraClaimsCount(msg)
+	case activityLoadedMsg:
+		return m.handleActivityLoaded(msg)
 	case poolPartyStateMsg:
 		return m.handlePoolPartyState(msg)
 	case terraNullClaimQueryMsg:
@@ -419,6 +421,8 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleOscillatorKey(msg)
 	case config.PagePoolParty:
 		return m.handlePoolPartyKey(msg)
+	case config.PageActivity:
+		return m.handleActivityKey(msg)
 	}
 	return m, nil
 }
@@ -448,12 +452,13 @@ func (m *model) handleIndexerToggle() (tea.Model, tea.Cmd) {
 		labels[i] = helpers.HyperAddr(addrs[i])
 	}
 	m.txIndexer = indexer.New()
+	m.txIndexerNet = m.network()
 	m.txIndexer.Start(m.rpcURL, addrs, m.tokenWatchForActiveChain())
 	m.txIndexerActive = true
 	m.logInfo(fmt.Sprintf("Address indexer started — scanning backward from current block, watching: %s", strings.Join(labels, "  ")))
 	cmds := []tea.Cmd{waitForIndexedEvent(m.txIndexer), waitForV4PoolEvent(m.txIndexer), waitForIndexerProgress(m.txIndexer)}
 	if m.eventStore != nil {
-		cmds = append(cmds, loadRecentEvents(m.eventStore, 50))
+		cmds = append(cmds, loadRecentEvents(m.eventStore, 50, m.localEndpoint()))
 	} else if m.eventStoreErr != "" {
 		m.logWarn(fmt.Sprintf("[indexer] event store unavailable: %s", m.eventStoreErr))
 	}

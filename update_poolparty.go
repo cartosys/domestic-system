@@ -21,7 +21,7 @@ func (m *model) reloadPoolParty() tea.Cmd {
 		return nil
 	}
 	m.poolPartyLoading = true
-	return loadPoolPartyState(m.ethClient, m.poolPartyOwner)
+	return loadPoolPartyState(m.ethClient, m.poolPartyOwner, m.poolPartyVault)
 }
 
 func (m *model) handlePoolPartyState(msg poolPartyStateMsg) (tea.Model, tea.Cmd) {
@@ -36,7 +36,10 @@ func (m *model) handlePoolPartyState(msg poolPartyStateMsg) (tea.Model, tea.Cmd)
 	}
 	m.poolPartyState = msg.state
 	if msg.state.Deployed {
-		m.logSuccess(fmt.Sprintf("Pool Party: %s AP", poolparty.FormatAmount(msg.state.APBalance)))
+		m.poolPartyVault = msg.state.Vault
+		m.logSuccess(fmt.Sprintf("Pool Party: %s AP in vault %s", poolparty.FormatAmount(msg.state.APBalance), msg.state.Vault.Hex()))
+	} else if msg.state.LocalFork {
+		m.logWarn("Pool Party: no vault deployed on this fork")
 	} else {
 		m.logWarn("Pool Party: no contract at " + helpers.PoolPartyAddress + " on the active RPC")
 	}
@@ -116,10 +119,10 @@ func (m *model) submitPoolParty() (tea.Model, tea.Cmd) {
 	m.txResultFormat = "EIP-4527"
 	if withdraw {
 		m.logInfo(fmt.Sprintf("Pool Party: packaging withdraw of %s AP", formatWeiExact(amt)))
-		return m, packagePoolPartyRedeemTx(m.ethClient, m.poolPartyOwner, amt, m.rpcURL)
+		return m, packagePoolPartyRedeemTx(m.ethClient, m.poolPartyState.Vault, m.poolPartyOwner, amt, m.rpcURL)
 	}
 	m.logInfo(fmt.Sprintf("Pool Party: packaging deposit of %s ETH", formatWeiExact(amt)))
-	return m, packagePoolPartyDepositTx(m.ethClient, m.poolPartyOwner, amt, m.rpcURL)
+	return m, packagePoolPartyDepositTx(m.ethClient, m.poolPartyState.Vault, m.poolPartyOwner, amt, m.rpcURL)
 }
 
 // handlePoolPartyPopupMsg drives the amount popup. Focus order:

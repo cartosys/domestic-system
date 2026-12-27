@@ -24,6 +24,9 @@ func (m *model) handleDappsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.navigateTo(config.PageUniswap)
 
+	case "h", "H":
+		return m, m.openActivity()
+
 	case "tab", "down", "right":
 		if len(m.dapps) > 0 {
 			m.selectedDappIdx = (m.selectedDappIdx + 1) % len(m.dapps)

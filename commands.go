@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"charm-wallet-tui/config"
 	"charm-wallet-tui/helpers"
 	"charm-wallet-tui/rpc"
+	"charm-wallet-tui/store"
 	"charm-wallet-tui/views/uniswap"
 
 	"github.com/atotto/clipboard"
@@ -207,13 +209,28 @@ func packageTerraClaimTx(fromAddr, message, rpcURL string) tea.Cmd {
 
 // broadcastSignedTx relays a pasted, pre-signed raw transaction to the
 // connected RPC endpoint via eth_sendRawTransaction.
-func broadcastSignedTx(client *rpc.Client, rawHex string) tea.Cmd {
+// The activity row is saved here rather than on the message, which is dropped
+// if the user closes the dialog first.
+func broadcastSignedTx(client *rpc.Client, s *store.Store, decoded rpc.DecodedSignedTx, rawHex string) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil {
 			return signedTxBroadcastMsg{err: fmt.Errorf("no RPC client")}
 		}
 		hash, err := rpc.SendRawTransaction(client, rawHex)
-		return signedTxBroadcastMsg{txHash: hash, err: err}
+		if err != nil || s == nil {
+			return signedTxBroadcastMsg{txHash: hash, err: err}
+		}
+		var to *common.Address
+		if decoded.To != "" {
+			a := common.HexToAddress(decoded.To)
+			to = &a
+		}
+		dapp, action := helpers.ClassifyTx(client.DetectedChainID, to, decoded.Data)
+		saveErr := s.SavePendingActivity(store.Activity{
+			TxHash: common.HexToHash(hash), Network: client.Network, Wallet: common.HexToAddress(decoded.From),
+			Dapp: dapp, Action: action, CreatedAt: time.Now(),
+		})
+		return signedTxBroadcastMsg{txHash: hash, saveErr: saveErr}
 	}
 }
 
@@ -1002,62 +1019,62 @@ func poolPartyMinOut(v *big.Int) *big.Int {
 	return out.Quo(out, big.NewInt(10000))
 }
 
-func loadPoolPartyState(client *rpc.Client, owner string) tea.Cmd {
+func loadPoolPartyState(client *rpc.Client, owner string, sessionVault common.Address) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil || client.Client == nil {
 			return poolPartyStateMsg{owner: owner, err: fmt.Errorf("no RPC client")}
 		}
-		st, err := helpers.LoadPoolPartyState(client.Client, common.HexToAddress(owner))
+		st, err := helpers.LoadPoolPartyState(client.Client, common.HexToAddress(owner), sessionVault)
 		return poolPartyStateMsg{owner: owner, state: st, err: err}
 	}
 }
 
 // packagePoolPartyDepositTx packages depositETH(from, minShares) with value=amountWei.
-func packagePoolPartyDepositTx(client *rpc.Client, fromAddr string, amountWei *big.Int, rpcURL string) tea.Cmd {
+func packagePoolPartyDepositTx(client *rpc.Client, vault common.Address, fromAddr string, amountWei *big.Int, rpcURL string) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil || client.Client == nil {
 			return packageTransactionMsg{err: fmt.Errorf("no RPC client")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		shares, err := helpers.PoolPartyPreviewDeposit(ctx, client.Client, amountWei)
+		shares, err := helpers.PoolPartyPreviewDeposit(ctx, client.Client, vault, amountWei)
 		if err != nil {
 			return packageTransactionMsg{err: err}
 		}
 		minShares := poolPartyMinOut(shares)
 		from := common.HexToAddress(fromAddr)
 		calldata := helpers.BuildPoolPartyDepositETHCalldata(from, minShares)
-		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, common.HexToAddress(helpers.PoolPartyAddress), amountWei, 0, calldata, rpcURL)
+		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, vault, amountWei, 0, calldata, rpcURL)
 		if err != nil {
 			return packageTransactionMsg{err: err}
 		}
 		summary := fmt.Sprintf("Pool Party deposit: %s ETH → ~%s AP (min %s)\nVault: %s",
-			formatWeiExact(amountWei), formatWeiExact(shares), formatWeiExact(minShares), helpers.PoolPartyAddress)
+			formatWeiExact(amountWei), formatWeiExact(shares), formatWeiExact(minShares), vault.Hex())
 		return packageTransactionMsg{txDisplay: summary, txJSON: txJSON, qrData: urStr, format: "EIP-4527"}
 	}
 }
 
 // packagePoolPartyRedeemTx packages redeemETH(shares, from, minAssets).
-func packagePoolPartyRedeemTx(client *rpc.Client, fromAddr string, shares *big.Int, rpcURL string) tea.Cmd {
+func packagePoolPartyRedeemTx(client *rpc.Client, vault common.Address, fromAddr string, shares *big.Int, rpcURL string) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil || client.Client == nil {
 			return packageTransactionMsg{err: fmt.Errorf("no RPC client")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		assets, err := helpers.PoolPartyPreviewRedeem(ctx, client.Client, shares)
+		assets, err := helpers.PoolPartyPreviewRedeem(ctx, client.Client, vault, shares)
 		if err != nil {
 			return packageTransactionMsg{err: err}
 		}
 		minAssets := poolPartyMinOut(assets)
 		from := common.HexToAddress(fromAddr)
 		calldata := helpers.BuildPoolPartyRedeemETHCalldata(shares, from, minAssets)
-		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, common.HexToAddress(helpers.PoolPartyAddress), big.NewInt(0), 0, calldata, rpcURL)
+		urStr, txJSON, err := rpc.PackUnsignedTxEIP4527(from, vault, big.NewInt(0), 0, calldata, rpcURL)
 		if err != nil {
 			return packageTransactionMsg{err: err}
 		}
 		summary := fmt.Sprintf("Pool Party withdraw: %s AP → ~%s ETH (min %s)\nVault: %s",
-			formatWeiExact(shares), formatWeiExact(assets), formatWeiExact(minAssets), helpers.PoolPartyAddress)
+			formatWeiExact(shares), formatWeiExact(assets), formatWeiExact(minAssets), vault.Hex())
 		return packageTransactionMsg{txDisplay: summary, txJSON: txJSON, qrData: urStr, format: "EIP-4527"}
 	}
 }
@@ -1074,10 +1091,10 @@ func fetchTerraClaim(client *rpc.Client, index *big.Int) tea.Cmd {
 
 // -------------------- UNISWAP / POOL --------------------
 
-func fetchLiquidityPositions(rpcURL string, ownerAddr common.Address) tea.Cmd {
+func fetchLiquidityPositions(rpcURL string, ownerAddr common.Address, cacheKey string, cache config.V4PositionCache) tea.Cmd {
 	return func() tea.Msg {
-		positions, nftCount, diags, err := helpers.GetLiquidityPositions(rpcURL, ownerAddr)
-		return liquidityPositionsMsg{positions: positions, nftCount: nftCount, diagnostics: diags, err: err}
+		positions, nftCount, cache, diags, err := helpers.GetLiquidityPositions(rpcURL, ownerAddr, cache)
+		return liquidityPositionsMsg{positions: positions, nftCount: nftCount, diagnostics: diags, cacheKey: cacheKey, cache: cache, err: err}
 	}
 }
 

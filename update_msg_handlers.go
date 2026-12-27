@@ -40,7 +40,16 @@ func (m *model) handleRPCConnected(msg rpcConnectedMsg) (tea.Model, tea.Cmd) {
 		m.rpcConnected = true
 		m.pairCache = make(map[string]pairCacheEntry) // chain may have changed
 		m.logSuccess(fmt.Sprintf("RPC connected to `%s`", msg.client.URL))
-		clear := clearAnvilDelegation(m.ethClient, m.activeAddress)
+		m.dropLocalPositionCache()
+		switch m.ethClient.Network.Kind {
+		case rpc.NetworkFork:
+			m.logWarn(fmt.Sprintf("Local fork of chain %d at block %d — its data disappears when the node stops", m.ethClient.Network.ChainID, m.ethClient.Network.ForkBlock))
+		case rpc.NetworkDev:
+			m.logWarn(fmt.Sprintf("Local dev chain %d — its data disappears when the node stops", m.ethClient.Network.ChainID))
+		case rpc.NetworkUndetected:
+			m.logWarn("Could not tell what kind of network this is — pool and transfer events won't be saved")
+		}
+		clear := tea.Batch(clearAnvilDelegation(m.ethClient, m.activeAddress), m.refreshActivity())
 		if m.activePage == config.PageWallets && m.detailsInWallets && len(m.accounts) > 0 {
 			return m, tea.Batch(m.loadSelectedWalletDetails(), clear)
 		}
@@ -403,8 +412,8 @@ func (m *model) handlePoolMonitorEvent(msg poolMonitorEventMsg) (tea.Model, tea.
 	if m.poolEventMonitorActive && m.poolEventMonitor != nil {
 		cmds = append(cmds, waitForPoolEventData(m.poolEventMonitor))
 	}
-	if m.eventStore != nil {
-		cmds = append(cmds, savePoolEventCmd(m.eventStore, msg.event))
+	if m.eventStore != nil && m.poolEventMonitorNet.Kind != rpc.NetworkUndetected {
+		cmds = append(cmds, savePoolEventCmd(m.eventStore, msg.event, m.poolEventMonitorNet.LocalEndpoint(msg.event.Block)))
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -502,8 +511,8 @@ func (m *model) handleOscillatorSeries(msg oscillatorSeriesMsg) (tea.Model, tea.
 
 func (m *model) handleIndexedEvent(msg indexedEventMsg) (tea.Model, tea.Cmd) {
 	ev := msg.event
-	if m.eventStore != nil {
-		if err := m.eventStore.SaveEvent(ev); err != nil {
+	if m.eventStore != nil && m.txIndexerNet.Kind != rpc.NetworkUndetected {
+		if err := m.eventStore.SaveEvent(ev, m.txIndexerNet.LocalEndpoint(ev.Block)); err != nil {
 			m.logWarn(fmt.Sprintf("[indexer] db write error: %s", err.Error()))
 		}
 	}
@@ -527,8 +536,8 @@ func (m *model) handleIndexerStopped() (tea.Model, tea.Cmd) {
 
 func (m *model) handleV4PoolEvent(msg v4PoolEventMsg) (tea.Model, tea.Cmd) {
 	ev := msg.event
-	if m.eventStore != nil {
-		if err := m.eventStore.SaveV4PoolEvent(ev); err != nil {
+	if m.eventStore != nil && m.txIndexerNet.Kind != rpc.NetworkUndetected {
+		if err := m.eventStore.SaveV4PoolEvent(ev, m.txIndexerNet.LocalEndpoint(ev.Block)); err != nil {
 			m.logWarn(fmt.Sprintf("[v4-indexer] db write error: %s", err.Error()))
 		}
 	}
@@ -683,6 +692,13 @@ func (m *model) handleUniswapQuote(msg uniswapQuoteMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) handleLiquidityPositions(msg liquidityPositionsMsg) (tea.Model, tea.Cmd) {
 	m.liquidityLoading = false
+	if msg.cacheKey != "" {
+		if m.v4PositionCache == nil {
+			m.v4PositionCache = map[string]config.V4PositionCache{}
+		}
+		m.v4PositionCache[msg.cacheKey] = msg.cache
+		m.saveConfig()
+	}
 	if msg.err != nil {
 		m.liquidityErr = msg.err.Error()
 		m.logError("Liquidity positions error: " + msg.err.Error())

@@ -24,6 +24,7 @@ func Nav(width int, indexerActive bool) string {
 	left := strings.Join([]string{
 		styles.Key("Tab") + " select next",
 		styles.Key("Enter") + " open",
+		styles.Key("h") + " history",
 		styles.Key("l") + " logger",
 		iItem,
 		styles.Key("Esc") + " back",

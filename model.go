@@ -182,6 +182,8 @@ type model struct {
 	approvalUnlimited bool
 	// lastSwapFrom/lastSwapTo persist the last selected swap pair by address.
 	lastSwapFrom, lastSwapTo string
+	// v4PositionCache persists found V4 position token IDs per "<chainId>:<owner>".
+	v4PositionCache map[string]config.V4PositionCache
 	logger      *log.Logger
 	logBuffer   *strings.Builder
 	logViewport viewport.Model
@@ -297,6 +299,7 @@ type model struct {
 	// Pool Party dapp state
 	poolPartyState        helpers.PoolPartyState
 	poolPartyOwner        string // address the loaded state belongs to
+	poolPartyVault        common.Address // last vault found; kept across page visits
 	poolPartyLoading      bool
 	poolPartyErr          string
 	poolPartyFocused      int    // 0=Deposit, 1=Withdraw
@@ -329,6 +332,17 @@ type model struct {
 	// Persistent event store (SQLite)
 	eventStore    *store.Store
 	eventStoreErr string // set if store failed to open
+	txIndexerNet        rpc.Network // network the address indexer was started on
+	poolEventMonitorNet rpc.Network // network the pool event monitor was started on
+
+	// Activity page
+	activityRows     []store.Activity
+	activityLoading  bool
+	activityErr      string
+	activityCheckFailed bool // the node didn't answer for every row
+	activityAll      bool // all wallets instead of the active one
+	activityOffset   int  // first visible row
+	activityReturnTo config.Page
 
 	// V4 Events panel (shown when pool event monitor is active)
 	v4Pager          poolPager // lazily-paged pool rows for the V4 events panel
@@ -586,6 +600,7 @@ func newModel() model {
 		approvalUnlimited:  cfg.ApprovalMode == "unlimited",
 		lastSwapFrom:       cfg.LastSwapFrom,
 		lastSwapTo:         cfg.LastSwapTo,
+		v4PositionCache:    cfg.V4Positions,
 		logViewport:        vp,
 		v4EventsViewport:   v4vp,
 		poolListSearch:     poolSearch,

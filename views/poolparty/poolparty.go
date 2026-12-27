@@ -68,9 +68,13 @@ func Render(width int, s PageState) (string, MainGeometry) {
 		return lipgloss.NewStyle().Foreground(c).Align(lipgloss.Center).Width(containerWidth)
 	}
 
+	subtitle := "[Devnet localhost:8546]"
+	if s.State.Deployed {
+		subtitle = helpers.ShortenAddr(s.State.Vault.Hex()) + "  " + subtitle
+	}
 	parts := []string{
 		center(styles.CAccent2).Bold(true).Render("🌊  Pool Party"),
-		center(styles.CMuted).Render(helpers.ShortenAddr(helpers.PoolPartyAddress) + "  [Devnet localhost:8546]"),
+		center(styles.CMuted).Render(subtitle),
 		"",
 	}
 	if s.Description != "" {
@@ -94,6 +98,9 @@ func Render(width int, s PageState) (string, MainGeometry) {
 		body = muted.Render("Loading…")
 	case s.Err != "":
 		body = lipgloss.NewStyle().Foreground(styles.CError).Render("⚠ " + s.Err)
+	case !s.State.Deployed && s.State.LocalFork:
+		body = lipgloss.NewStyle().Foreground(styles.CWarn).Render(
+			"No Pool Party vault is deployed on this fork.\nRun npm run pool-party:deploy in v4-pool-party, then press r.")
 	case !s.State.Deployed:
 		body = lipgloss.NewStyle().Foreground(styles.CWarn).Render(
 			"Pool Party is not deployed on the active RPC.\nSwitch the active RPC to http://localhost:8546 in Settings.")

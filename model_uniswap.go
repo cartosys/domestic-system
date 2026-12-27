@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 // buildTokenList builds the list of swappable tokens from wallet details and watchlist.
@@ -62,6 +64,100 @@ func (m *model) chainID() *big.Int {
 		return nil
 	}
 	return m.ethClient.DetectedChainID
+}
+
+// v4PositionCacheKey is owner's key in v4PositionCache ("" when the chain is unknown).
+func (m *model) v4PositionCacheKey(owner common.Address) string {
+	cid := m.chainID()
+	if cid == nil {
+		return ""
+	}
+	key := cid.String() + ":" + strings.ToLower(owner.Hex())
+	if ep := m.localEndpoint(); ep != "" {
+		return localPositionKeyPrefix + ep + "|" + key
+	}
+	return key
+}
+
+// localPositionKeyPrefix marks v4PositionCache keys of fork/dev nodes. They
+// live in memory only (see saveConfig): their token IDs and scanned ranges are
+// meaningless once the node stops.
+const localPositionKeyPrefix = "local|"
+
+// v4PositionCacheEntry returns key's entry. A fork starts from the entry saved
+// for the public chain it inherited its positions from.
+func (m *model) v4PositionCacheEntry(key string) config.V4PositionCache {
+	e, ok := m.v4PositionCache[key]
+	if !ok && strings.HasPrefix(key, localPositionKeyPrefix) {
+		e = m.v4PositionCache[key[strings.LastIndex(key, "|")+1:]]
+		e.TokenIDs = slices.Clone(e.TokenIDs)
+	}
+	return e
+}
+
+// dropLocalPositionCache forgets every fork/dev entry; the node may have restarted.
+func (m *model) dropLocalPositionCache() {
+	for k := range m.v4PositionCache {
+		if strings.HasPrefix(k, localPositionKeyPrefix) {
+			delete(m.v4PositionCache, k)
+		}
+	}
+}
+
+// fetchActiveLiquidityPositions loads the active wallet's V4 positions, seeded by its cache entry.
+func (m *model) fetchActiveLiquidityPositions() tea.Cmd {
+	owner := common.HexToAddress(m.activeAddress)
+	key := m.v4PositionCacheKey(owner)
+	return fetchLiquidityPositions(m.rpcURL, owner, key, m.v4PositionCacheEntry(key))
+}
+
+// isOwnWallet reports whether addr is one of the configured wallets.
+func (m *model) isOwnWallet(addr common.Address) bool {
+	for _, w := range m.accounts {
+		if common.HexToAddress(w.Address) == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// applyV4PositionTransfers updates v4PositionCache from a confirmed receipt's
+// PositionManager Transfer events: a mint to a cached wallet adds the token ID,
+// a transfer or burn away from one removes it. Reports whether anything changed.
+func (m *model) applyV4PositionTransfers(logs []*types.Log) bool {
+	posMgr := helpers.UniswapAddressesForChain(m.chainID()).V4PositionManager
+	changed := false
+	for _, t := range helpers.V4PositionTransfers(logs, posMgr) {
+		id := t.TokenID.String()
+		if key := m.v4PositionCacheKey(t.From); key != "" {
+			if e, ok := m.v4PositionCache[key]; ok {
+				for i, s := range e.TokenIDs {
+					if s == id {
+						e.TokenIDs = append(e.TokenIDs[:i:i], e.TokenIDs[i+1:]...)
+						m.v4PositionCache[key] = e
+						m.logInfo(fmt.Sprintf("Removed V4 position #%s from local cache", id))
+						changed = true
+						break
+					}
+				}
+			}
+		}
+		if (t.From == common.Address{}) && m.isOwnWallet(t.To) {
+			if key := m.v4PositionCacheKey(t.To); key != "" {
+				if m.v4PositionCache == nil {
+					m.v4PositionCache = map[string]config.V4PositionCache{}
+				}
+				e := m.v4PositionCacheEntry(key)
+				if !slices.Contains(e.TokenIDs, id) {
+					e.TokenIDs = append(e.TokenIDs, id)
+					m.v4PositionCache[key] = e
+					m.logInfo(fmt.Sprintf("Added minted V4 position #%s to local cache", id))
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
 }
 
 // tokenWatchForActiveChain returns m.tokenWatch filtered to the connected
@@ -566,7 +662,7 @@ func (m *model) loadPoolPage(view poolViewKind, offset, limit int) tea.Cmd {
 	p := m.pager(view)
 	p.seq++
 	p.loading = true
-	return loadPoolPageCmd(m.eventStore, view, p.query, offset, limit, p.seq)
+	return loadPoolPageCmd(m.eventStore, view, p.query, m.localEndpoint(), offset, limit, p.seq)
 }
 
 // reloadPoolPager re-queries view from the top, keeping at least as many rows as are

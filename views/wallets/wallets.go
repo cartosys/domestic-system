@@ -37,6 +37,7 @@ func Nav(width int, indexerActive bool) string {
 		styles.Key("s") + " settings",
 		styles.Key("b") + " dApps",
 		styles.Key("w") + " watched",
+		styles.Key("h") + " history",
 		styles.Key("l") + " logger",
 		iItem,
 		styles.Key("Esc") + " quit",

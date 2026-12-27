@@ -4,6 +4,7 @@ import (
 	"image"
 	"math/big"
 
+	"charm-wallet-tui/config"
 	"charm-wallet-tui/helpers"
 	"charm-wallet-tui/indexer"
 	"charm-wallet-tui/rpc"
@@ -82,6 +83,16 @@ type rpcConnectedMsg struct {
 type detailsLoadedMsg struct {
 	d   rpc.WalletDetails
 	err error
+}
+
+// activityLoadedMsg carries saved activity after checking it against the node.
+type activityLoadedMsg struct {
+	wallet    string // active wallet and scope the rows were loaded for
+	all       bool
+	rows      []store.Activity
+	result    store.ReconcileResult
+	checkErr  error // the node couldn't confirm every row; rows are still valid
+	err       error
 }
 
 // packageTransactionMsg contains packaged transaction ready for QR display
@@ -233,6 +244,8 @@ type liquidityPositionsMsg struct {
 	positions   []helpers.LiquidityPosition
 	nftCount    uint64    // total NFTs reported by balanceOf before filtering
 	diagnostics []string  // per-step diagnostic lines for the logger
+	cacheKey    string    // v4PositionCache key the lookup ran for ("" = uncached)
+	cache       config.V4PositionCache
 	err         error
 }
 
@@ -274,6 +287,7 @@ type txQRAnimTickMsg struct{}
 // signedTxBroadcastMsg carries the result of relaying a pasted signed
 // transaction to the RPC endpoint via eth_sendRawTransaction.
 type signedTxBroadcastMsg struct {
+	saveErr error // broadcast succeeded but its activity row was not saved
 	txHash string
 	err    error
 }

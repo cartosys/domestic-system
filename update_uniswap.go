@@ -364,7 +364,7 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.liquidityPositions = nil
 			m.liquidityErr = ""
 			m.logInfo(fmt.Sprintf("Fetching V4 liquidity positions for %s…", helpers.ShortenAddr(m.activeAddress)))
-			return m, fetchLiquidityPositions(m.rpcURL, common.HexToAddress(m.activeAddress))
+			return m, m.fetchActiveLiquidityPositions()
 		}
 		return m, nil
 
@@ -404,6 +404,7 @@ func (m *model) handleUniswapKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Start the monitor
 			monitor := helpers.NewPoolEventMonitor()
 			monitor.Start(m.rpcURL)
+			m.poolEventMonitorNet = m.network()
 			m.poolEventMonitor = monitor
 			m.poolEventMonitorActive = true
 			m.focusedPanel = focusedPanelV4Events

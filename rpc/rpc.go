@@ -33,6 +33,8 @@ type Client struct {
 	// failed). Named distinctly from the embedded ChainID(ctx) method so that
 	// method remains callable on Client.
 	DetectedChainID *big.Int
+	// Network is likewise detected once at connect time.
+	Network Network
 }
 
 // ConnectResult holds the result of an RPC connection attempt
@@ -65,6 +67,7 @@ func ConnectWithTimeout(url string, timeout time.Duration) ConnectResult {
 			Client:          client,
 			URL:             url,
 			DetectedChainID: chainID,
+			Network:         DetectNetwork(ctx, client, chainID, url),
 		},
 		Error: nil,
 	}
@@ -747,6 +750,7 @@ type DecodedSignedTx struct {
 	MaxFeeHuman      string
 	PriorityFeeHuman string
 	ChainID          *big.Int
+	Data             []byte
 	JSON             string // pretty-printed transaction JSON
 }
 
@@ -784,6 +788,7 @@ func DecodeSignedRawTx(rawHex string) (DecodedSignedTx, error) {
 		Nonce:      tx.Nonce(),
 		Gas:        tx.Gas(),
 		ChainID:    tx.ChainId(),
+		Data:       tx.Data(),
 		JSON:       prettyJSON,
 	}
 	if tx.Type() == types.DynamicFeeTxType {
@@ -834,6 +839,7 @@ type TxOnChainInfo struct {
 	TransactionIndex  uint
 	Confirmations     uint64
 	RevertReason      string // best-effort explanation when Status == "Failed"
+	Logs              []*types.Log
 }
 
 // revertReason re-simulates a failed transaction via eth_call at its parent
@@ -946,6 +952,7 @@ func GetTransactionOnChain(client *Client, txHash common.Hash) (*TxOnChainInfo, 
 		TransactionIndex:  receipt.TransactionIndex,
 		Confirmations:     confirmations,
 		RevertReason:      reason,
+		Logs:              receipt.Logs,
 	}, true, nil
 }
 

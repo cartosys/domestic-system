@@ -46,6 +46,10 @@ Tests in `rpc/rpc_test.go` and `helpers/uniswap_test.go` skip without `ETH_RPC_U
 | `views/` | Per-page renderers (wallets, details, settings, dapps, uniswap, log) |
 | `rpc/rpc.go` | Ethereum RPC client, balance loading, QR generation |
 | `rpc/rpc_test.go` | Live integration tests |
+| `rpc/network.go` | Classifies the connected node (mainnet/testnet/fork/dev/unknown) from what it reports, never its URL |
+| `rpc/tx_effects.go` | A mined tx's ETH/token balance changes for its sender |
+| `store/` | SQLite event store (`~/.charm-wallet-events.db`); `activity.go` holds submitted-tx history and fork/dev cleanup |
+| `helpers/activity.go` | Names a tx's dApp and action from recipient + calldata |
 | `helpers/helpers.go` | ENS resolution, address formatting, validation |
 | `helpers/uniswap.go` | Uniswap V2 swap quote logic + `ResolvePairOnChain` (V2/V3/V4 dispatch) |
 | `helpers/uniswap_v3.go` | Uniswap V3 swap quote logic (QuoterV2 simulation) |
@@ -127,6 +131,13 @@ currency (`v4CurrencyForToken`, 0x0 for ETH), not the WETH lookup address.
 
 ### RPC Timeouts
 Connect: 8s. Balance/token loads: 12s. Do not exceed these or remove them.
+
+### Fork/dev data
+Fork and dev chains vanish when their node stops, and a mainnet fork reports chain ID 1 too, so chain ID alone never
+identifies one: use `m.network()` / `rpc.Network`. Saved rows from such a node carry its `endpoint` (event tables via
+`Network.LocalEndpoint(block)`, which is empty for a fork's inherited blocks). `store.ReconcileActivity` runs on connect,
+after a confirmed tx, and on the Activity page (`h`); it deletes tagged rows only when that endpoint answers that the tx is
+gone or in a different block. A connection error or timeout must never delete anything, and public-chain rows are never deleted.
 
 ### Config
 Load/save only through `config/config.go`. Config path: `~/.charm-wallet-config.json`.

@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -11,8 +12,12 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	gethrpc "github.com/ethereum/go-ethereum/rpc"
+
+	"charm-wallet-tui/config"
 )
 
 // v4NftPositionManager is the Uniswap V4 PositionManager (ERC-721) on Ethereum
@@ -64,14 +69,16 @@ type LiquidityPosition struct {
 
 // GetLiquidityPositions fetches all Uniswap V4 NFT positions held by ownerAddr.
 // Caps at 50 to avoid excessive RPC calls.
-// Returns positions, total NFT balance, diagnostic log lines, and any error.
-func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]LiquidityPosition, uint64, []string, error) {
+// cache seeds token ID enumeration; the updated cache is returned (even with
+// an error) so scan progress can be persisted.
+// Returns positions, total NFT balance, updated cache, diagnostic log lines, and any error.
+func GetLiquidityPositions(rpcURL string, ownerAddr common.Address, cache config.V4PositionCache) ([]LiquidityPosition, uint64, config.V4PositionCache, []string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	client, err := ethclient.DialContext(ctx, rpcURL)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("dial: %w", err)
+		return nil, 0, cache, nil, fmt.Errorf("dial: %w", err)
 	}
 	defer client.Close()
 
@@ -81,26 +88,30 @@ func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]Liquidity
 
 	balance, err := v4BalanceOf(ctx, client, posManager, ownerAddr)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("balanceOf: %w", err)
+		return nil, 0, cache, nil, fmt.Errorf("balanceOf: %w", err)
 	}
 	if balance == 0 {
-		return nil, 0, nil, nil
+		cache.TokenIDs = nil
+		return nil, 0, cache, nil, nil
 	}
 
 	stateViewABI, err := abi.JSON(strings.NewReader(v4PositionManagerViewABI))
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("parse StateView ABI: %w", err)
+		return nil, 0, cache, nil, fmt.Errorf("parse StateView ABI: %w", err)
 	}
 	poolViewABI, err := abi.JSON(strings.NewReader(poolManagerViewABI))
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("parse StateView pool ABI: %w", err)
+		return nil, 0, cache, nil, fmt.Errorf("parse StateView pool ABI: %w", err)
 	}
 
 	diags := []string{fmt.Sprintf("balanceOf: %d NFT(s)", balance)}
-	tokenIds, enumDiags, enumErr := v4EnumerateOwnedTokenIds(ctx, client, posManager, ownerAddr, balance)
+	tokenIds, cache, enumDiags, enumErr := v4EnumerateOwnedTokenIds(ctx, client, posManager, ownerAddr, balance, cache)
 	diags = append(diags, enumDiags...)
 	if enumErr != nil {
-		return nil, balance, diags, fmt.Errorf("enumerate token IDs: %w", enumErr)
+		if len(tokenIds) == 0 {
+			return nil, balance, cache, diags, fmt.Errorf("enumerate token IDs: %w", enumErr)
+		}
+		diags = append(diags, fmt.Sprintf("enumerate token IDs incomplete, showing %d found: %v", len(tokenIds), enumErr))
 	}
 
 	syms := newV4SymbolCache()
@@ -156,16 +167,19 @@ func GetLiquidityPositions(rpcURL string, ownerAddr common.Address) ([]Liquidity
 		positions = append(positions, pos)
 	}
 
-	return positions, balance, diags, nil
+	return positions, balance, cache, diags, nil
 }
 
 // ---- ERC-721 token ID enumeration ----
 
 // v4EnumerateOwnedTokenIds returns up to 50 token IDs owned by owner.
 // It uses ERC-721 Enumerable (tokenOfOwnerByIndex). If that reverts it falls
-// back to Transfer event log scanning + ownerOf verification.
-// Returns token IDs, per-step diagnostic lines, and any fatal error.
-func v4EnumerateOwnedTokenIds(ctx context.Context, client *ethclient.Client, posManager, owner common.Address, expectedCount uint64) ([]*big.Int, []string, error) {
+// back to Transfer event log scanning + ownerOf verification, seeded by cache:
+// cached IDs are re-verified with ownerOf, and only blocks outside the
+// already-scanned range [cache.ScannedFrom, cache.ScannedTo] are scanned.
+// Returns token IDs, the updated cache (scan progress is kept even on error),
+// per-step diagnostic lines, and any error.
+func v4EnumerateOwnedTokenIds(ctx context.Context, client *ethclient.Client, posManager, owner common.Address, expectedCount uint64, cache config.V4PositionCache) ([]*big.Int, config.V4PositionCache, []string, error) {
 	var diags []string
 	count := min(expectedCount, 50)
 
@@ -187,52 +201,92 @@ func v4EnumerateOwnedTokenIds(ctx context.Context, client *ethclient.Client, pos
 			diags = append(diags, fmt.Sprintf("tokenOfOwnerByIndex(%d): tokenId=%s", i, id))
 			ids = append(ids, id)
 		}
-		return ids, diags, nil
+		cache.TokenIDs = tokenIDStrings(ids)
+		return ids, cache, diags, nil
 	}
-
-	// Transfer event log fallback.
-	transferSig := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
-	ownerTopic := common.BytesToHash(owner.Bytes())
 
 	header, err := client.HeaderByNumber(ctx, nil)
 	if err != nil {
-		return nil, diags, fmt.Errorf("get block header: %w", err)
+		return nil, cache, diags, fmt.Errorf("get block header: %w", err)
 	}
-	// Scan newest → oldest in windows (providers cap eth_getLogs ranges,
-	// e.g. 100k blocks), stopping once every owned NFT is found. A window
-	// the provider rejects is halved and retried. Total span stays bounded.
-	const scanSpan, maxWindow, minWindow = 2_000_000, 100_000, 1_000
 	head := header.Number.Uint64()
+	if cache.ScannedTo > head {
+		diags = append(diags, fmt.Sprintf("cache scanned to block %d but head is %d (chain reset?) — discarding cache", cache.ScannedTo, head))
+		cache = config.V4PositionCache{}
+	}
+	if cache.ScannedTo == 0 {
+		cache.ScannedFrom, cache.ScannedTo = head+1, head // empty range
+	}
+
+	want := int(count)
+	seen := make(map[string]bool)
+	ids := make([]*big.Int, 0, want)
+
+	// Re-verify cached IDs. A revert (burned NFT) or another owner drops the
+	// ID; a transport error keeps it so a flaky RPC never loses a position.
+	for _, s := range cache.TokenIDs {
+		tokenId, ok := new(big.Int).SetString(s, 10)
+		if !ok || seen[s] {
+			continue
+		}
+		seen[s] = true
+		cur, err := v4OwnerOfErr(ctx, client, posManager, tokenId)
+		switch {
+		case err == nil && cur == owner:
+			diags = append(diags, fmt.Sprintf("cache: tokenId=%s still owned", s))
+			ids = append(ids, tokenId)
+		case err != nil && !isRevertErr(err):
+			diags = append(diags, fmt.Sprintf("cache: tokenId=%s kept (ownerOf error: %v)", s, err))
+			ids = append(ids, tokenId)
+		case err != nil:
+			diags = append(diags, fmt.Sprintf("cache: tokenId=%s dropped (burned)", s))
+		default:
+			diags = append(diags, fmt.Sprintf("cache: tokenId=%s dropped (ownerOf=%s)", s, cur.Hex()[:10]))
+		}
+	}
+
+	transferSig := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	ownerTopic := common.BytesToHash(owner.Bytes())
+
+	// Providers cap eth_getLogs ranges (e.g. 100k blocks): a window the
+	// provider rejects or that times out is halved and retried. Each window
+	// gets its own timeout so one slow wide query is halved instead of
+	// consuming the caller's whole budget; the scan as a whole leaves the
+	// rest of that budget for the per-position reads.
+	const scanSpan, maxWindow, minWindow = 2_000_000, 100_000, 1_000
+	const perCallTimeout, scanBudget = 8 * time.Second, 35 * time.Second
+	scanCtx, scanCancel := context.WithTimeout(ctx, scanBudget)
+	defer scanCancel()
 	floor := uint64(0)
 	if head > scanSpan {
 		floor = head - scanSpan
 	}
-	want := int(count)
-	diags = append(diags, fmt.Sprintf("Transfer-log scan blocks %d…%d, newest first", floor, head))
-
-	seen := make(map[string]bool)
-	ids := make([]*big.Int, 0, want)
 	window := uint64(maxWindow)
-	to := head
-	for len(ids) < want && to >= floor {
-		from := floor
-		if to-floor >= window {
-			from = to - window + 1
+
+	// fetch returns (logs, retry, err): retry means the window was halved.
+	fetch := func(from, to uint64) ([]types.Log, bool, error) {
+		if scanCtx.Err() != nil {
+			return nil, false, fmt.Errorf("Transfer-log scan stopped at blocks %d…%d: %w", from, to, scanCtx.Err())
 		}
-		logs, err := client.FilterLogs(ctx, ethereum.FilterQuery{
+		callCtx, callCancel := context.WithTimeout(scanCtx, perCallTimeout)
+		logs, err := client.FilterLogs(callCtx, ethereum.FilterQuery{
 			FromBlock: new(big.Int).SetUint64(from),
 			ToBlock:   new(big.Int).SetUint64(to),
 			Addresses: []common.Address{posManager},
 			Topics:    [][]common.Hash{{transferSig}, nil, {ownerTopic}},
 		})
+		callCancel()
 		if err != nil {
-			if window > minWindow {
+			if window > minWindow && scanCtx.Err() == nil {
 				window /= 2
 				diags = append(diags, fmt.Sprintf("Transfer-log %d…%d: %v — retrying with %d-block windows", from, to, err, window))
-				continue
+				return nil, true, nil
 			}
-			return ids, diags, fmt.Errorf("FilterLogs %d…%d: %w", from, to, err)
+			return nil, false, fmt.Errorf("FilterLogs %d…%d: %w", from, to, err)
 		}
+		return logs, false, nil
+	}
+	collect := func(logs []types.Log) {
 		for i := len(logs) - 1; i >= 0 && len(ids) < want; i-- { // newest first
 			l := logs[i]
 			if len(l.Topics) < 4 {
@@ -252,15 +306,97 @@ func v4EnumerateOwnedTokenIds(ctx context.Context, client *ethclient.Client, pos
 				diags = append(diags, fmt.Sprintf("Transfer-log: tokenId=%s no longer owned (ownerOf=%s)", tokenId, currentOwner.Hex()[:10]))
 			}
 		}
-		if from == floor {
+	}
+
+	var scanErr error
+	// Forward: blocks newer than the cached range, oldest first so the
+	// scanned range stays contiguous if the scan is cut short.
+	if len(ids) < want && cache.ScannedTo < head {
+		diags = append(diags, fmt.Sprintf("Transfer-log scan new blocks %d…%d", cache.ScannedTo+1, head))
+	}
+	for len(ids) < want && cache.ScannedTo < head {
+		from := cache.ScannedTo + 1
+		to := min(from+window-1, head)
+		logs, retry, err := fetch(from, to)
+		if retry {
+			continue
+		}
+		if err != nil {
+			scanErr = err
 			break
 		}
-		to = from - 1
+		collect(logs)
+		cache.ScannedTo = to
+	}
+	// Backward: blocks older than the cached range, newest first, down to floor.
+	if scanErr == nil && len(ids) < want && cache.ScannedFrom > floor {
+		diags = append(diags, fmt.Sprintf("Transfer-log scan older blocks %d…%d, newest first", floor, cache.ScannedFrom-1))
+	}
+	for scanErr == nil && len(ids) < want && cache.ScannedFrom > floor {
+		to := cache.ScannedFrom - 1
+		from := floor
+		if to-floor >= window {
+			from = to - window + 1
+		}
+		logs, retry, err := fetch(from, to)
+		if retry {
+			continue
+		}
+		if err != nil {
+			scanErr = err
+			break
+		}
+		collect(logs)
+		cache.ScannedFrom = from
+	}
+
+	cache.TokenIDs = tokenIDStrings(ids)
+	if scanErr != nil {
+		return ids, cache, diags, scanErr
 	}
 	if len(ids) < want {
 		diags = append(diags, fmt.Sprintf("Transfer-log: found %d of %d owned NFT(s) within the last %d blocks", len(ids), want, scanSpan))
 	}
-	return ids, diags, nil
+	return ids, cache, diags, nil
+}
+
+func tokenIDStrings(ids []*big.Int) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
+}
+
+// isRevertErr reports whether err is an execution revert (as opposed to a
+// transport or timeout error).
+func isRevertErr(err error) bool {
+	var de gethrpc.DataError
+	return errors.As(err, &de) || strings.Contains(err.Error(), "execution reverted")
+}
+
+// V4PositionTransfer is one ERC-721 Transfer emitted by the V4 PositionManager.
+type V4PositionTransfer struct {
+	From, To common.Address
+	TokenID  *big.Int
+}
+
+// V4PositionTransfers decodes the PositionManager's ERC-721 Transfer events
+// from a receipt's logs: from == 0x0 is a mint, to == 0x0 a burn.
+func V4PositionTransfers(logs []*types.Log, posManager common.Address) []V4PositionTransfer {
+	transferSig := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	var out []V4PositionTransfer
+	for _, l := range logs {
+		if l == nil || l.Address != posManager || len(l.Topics) != 4 || l.Topics[0] != transferSig {
+			continue
+		}
+		out = append(out, V4PositionTransfer{
+			From:    common.BytesToAddress(l.Topics[1].Bytes()),
+			To:      common.BytesToAddress(l.Topics[2].Bytes()),
+			TokenID: new(big.Int).SetBytes(l.Topics[3].Bytes()),
+		})
+	}
+	return out
 }
 
 // ---- ERC-721 calls ----
@@ -312,6 +448,23 @@ func v4OwnerOf(ctx context.Context, client *ethclient.Client, posManager common.
 		return common.Address{}
 	}
 	return common.BytesToAddress(result[12:32])
+}
+
+// v4OwnerOfErr is v4OwnerOf with the call error returned, so a revert
+// (burned token) can be told apart from a transport error.
+func v4OwnerOfErr(ctx context.Context, client *ethclient.Client, posManager common.Address, tokenId *big.Int) (common.Address, error) {
+	data := make([]byte, 36)
+	copy(data[:4], []byte{0x63, 0x52, 0x21, 0x1e})
+	idBytes := tokenId.Bytes()
+	copy(data[36-len(idBytes):36], idBytes)
+	result, err := client.CallContract(ctx, ethereum.CallMsg{To: &posManager, Data: data}, nil)
+	if err != nil {
+		return common.Address{}, err
+	}
+	if len(result) < 32 {
+		return common.Address{}, fmt.Errorf("short ownerOf response: %d bytes", len(result))
+	}
+	return common.BytesToAddress(result[12:32]), nil
 }
 
 // ---- V4 positions(uint256) decode ----

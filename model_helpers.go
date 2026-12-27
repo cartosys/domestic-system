@@ -56,6 +56,12 @@ func (m *model) saveConfig() {
 	if m.approvalUnlimited {
 		mode = "unlimited"
 	}
+	positions := make(map[string]config.V4PositionCache, len(m.v4PositionCache))
+	for k, v := range m.v4PositionCache {
+		if !strings.HasPrefix(k, localPositionKeyPrefix) {
+			positions[k] = v
+		}
+	}
 	config.Save(m.configPath, config.Config{
 		RPCURLs:       m.rpcURLs,
 		Wallets:       m.accounts,
@@ -64,6 +70,7 @@ func (m *model) saveConfig() {
 		ApprovalMode:  mode,
 		LastSwapFrom:  m.lastSwapFrom,
 		LastSwapTo:    m.lastSwapTo,
+		V4Positions:   positions,
 	})
 }
 
@@ -260,6 +267,10 @@ func (m *model) navigateTo(page config.Page) tea.Cmd {
 		m.activeDialog = dialogNone
 		m.logInfo("Terra Nullius: loading number of claims…")
 		return fetchTerraNumberOfClaims(m.ethClient)
+
+	case config.PageActivity:
+		m.activeDialog = dialogNone
+		return m.reloadActivity()
 
 	case config.PagePoolParty:
 		m.poolPartyFocused = 0

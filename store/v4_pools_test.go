@@ -44,14 +44,14 @@ func TestV4PoolStatsPage(t *testing.T) {
 			VALUES (0, 'ml', ?, 'p00', '0x', 0, 0, ?, '0x')`, i, d)
 	}
 
-	page, total, err := s.V4PoolStatsPage("", 20, 0)
+	page, total, err := s.V4PoolStatsPage("", "", 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if total != 25 || len(page) != 20 || page[0].PoolID != "p24" || page[19].PoolID != "p05" {
 		t.Fatalf("page 1: total=%d len=%d first=%s last=%s", total, len(page), page[0].PoolID, page[len(page)-1].PoolID)
 	}
-	page, _, _ = s.V4PoolStatsPage("", 20, 20)
+	page, _, _ = s.V4PoolStatsPage("", "", 20, 20)
 	if len(page) != 5 || page[0].PoolID != "p04" || page[4].PoolID != "p00" {
 		t.Fatalf("page 2: len=%d", len(page))
 	}
@@ -75,7 +75,7 @@ func TestV4PoolStatsPage(t *testing.T) {
 		{"%", 0},
 		{"nope", 0},
 	} {
-		page, total, err := s.V4PoolStatsPage(c.search, 20, 0)
+		page, total, err := s.V4PoolStatsPage(c.search, "", 20, 0)
 		if err != nil {
 			t.Fatalf("%q: %v", c.search, err)
 		}

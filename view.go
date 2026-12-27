@@ -10,6 +10,7 @@ import (
 	"charm-wallet-tui/config"
 	"charm-wallet-tui/helpers"
 	"charm-wallet-tui/styles"
+	"charm-wallet-tui/views/activity"
 	"charm-wallet-tui/views/dapps"
 	"charm-wallet-tui/views/details"
 	logview "charm-wallet-tui/views/log"
@@ -297,7 +298,7 @@ func (m *model) globalHeader() string {
 	// RPC Status with green dot
 	var statusIcon string
 	var statusColor lipgloss.Color
-	var statusText string
+	var statusText, badge string
 
 	if m.rpcURL == "" {
 		statusIcon = "○"
@@ -324,12 +325,13 @@ func (m *model) globalHeader() string {
 		if statusText == "" {
 			statusText = "Connected"
 		}
+		badge = " " + activity.Badge(m.network().Kind)
 	}
 
 	rpcDisplay := lipgloss.NewStyle().
 		Foreground(statusColor).
 		Bold(true).
-		Render(statusIcon + " " + statusText)
+		Render(statusIcon+" "+statusText) + badge
 
 	// Center title
 	titleStyle := lipgloss.NewStyle().
@@ -914,6 +916,9 @@ func (m *model) renderPage(headerPanel string) (pageContent, nav string) {
 
 	case config.PageOscillator:
 		return m.renderOscillatorPage(headerPanel)
+
+	case config.PageActivity:
+		return m.renderActivityPage(headerPanel)
 
 	case config.PagePoolParty:
 		return m.renderPoolPartyPage(headerPanel)

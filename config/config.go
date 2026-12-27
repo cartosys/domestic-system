@@ -19,6 +19,18 @@ type Config struct {
 	// swap pair (zero address = ETH), restored when the swap view opens.
 	LastSwapFrom string `json:"last_swap_from,omitempty"`
 	LastSwapTo   string `json:"last_swap_to,omitempty"`
+	// V4Positions caches V4 position NFT token IDs per "<chainId>:<owner>"
+	// so lookups don't rescan Transfer logs from scratch. A hint only:
+	// ownership is re-verified on-chain on every load.
+	V4Positions map[string]V4PositionCache `json:"v4_positions,omitempty"`
+}
+
+// V4PositionCache is one wallet's cached V4 position token IDs plus the
+// contiguous block range [ScannedFrom, ScannedTo] already scanned for them.
+type V4PositionCache struct {
+	TokenIDs    []string `json:"token_ids"`
+	ScannedFrom uint64   `json:"scanned_from"`
+	ScannedTo   uint64   `json:"scanned_to"`
 }
 
 // WatchedToken represents a persisted ERC-20 token entry in the watchlist.
@@ -73,6 +85,7 @@ const (
 	PageWatchedTokens
 	PageOscillator
 	PagePoolParty
+	PageActivity
 )
 
 // ClickableArea represents a clickable region on screen for addresses
@@ -168,7 +181,6 @@ func DefaultDapps() []DApp {
 		},
 		{
 			Name:    "Pool Party",
-			Address: "0xD0b6E88bA07bC67c3F0f36F8E7996bC15c6D8CFA",
 			Icon:    "🌊",
 			Network: "Devnet (localhost:8546)",
 			Description: "Pool Party is an ERC-4626 vault for WETH. Deposit ETH and receive AP shares; redeem AP at any time for your share of the vault's assets.\n\n" +
